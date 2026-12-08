@@ -796,6 +796,8 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--line-strong
 .asset-label { z-index: 7; }
 .annotation { z-index: 9; }
 .annotation-badge { z-index: 12; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+/* While a note is being typed, its image and region sit above every neighbour. */
+.asset:has(.annotation-input-wrap), .annotation:has(.annotation-input-wrap) { z-index: 40; }
 .asset.label-right .asset-label { left: auto; right: 0; transform-origin: right bottom; }
 .asset.selected .asset-label, .asset.multi-selected .asset-label { border-color: rgba(255,255,255,0.36); color: #fff; }
 

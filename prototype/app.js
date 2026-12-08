@@ -1801,6 +1801,22 @@
 
   let activeAnnotationCancel = null;
 
+  // Keeps the note box readable: not under the side panel, the prompt bar or the window edge.
+  function keepNoteInView(wrapper) {
+    const collapsed = els.shell.classList.contains("panel-collapsed");
+    const panel = collapsed ? null : els.panel?.getBoundingClientRect();
+    const limit = (panel && panel.left > 420 ? panel.left : window.innerWidth) - 12;
+    let box = wrapper.getBoundingClientRect();
+    if (box.right > limit) wrapper.style.marginLeft = `${(limit - box.right) / state.scale}px`;
+    box = wrapper.getBoundingClientRect();
+    const dock = document.querySelector(".dock")?.getBoundingClientRect();
+    const underDock = dock && box.bottom > dock.top && box.right > dock.left && box.left < dock.right;
+    const anchor = wrapper.parentElement.getBoundingClientRect();
+    if ((underDock || box.bottom > window.innerHeight) && anchor.top - box.height > 70) {
+      Object.assign(wrapper.style, { top: "auto", bottom: "calc(100% + 10px)", transformOrigin: "left bottom" });
+    }
+  }
+
   function openAnnotationInput(asset, annotation, options = {}) {
     if (activeAnnotationCancel) activeAnnotationCancel();
     const element = renderAnnotation(asset, annotation);
@@ -1898,6 +1914,7 @@
 
     requestAnimationFrame(() => {
       resize();
+      keepNoteInView(wrapper);
       input.focus({ preventScroll: true });
       input.setSelectionRange(input.value.length, input.value.length);
     });
@@ -1989,6 +2006,7 @@
     });
     requestAnimationFrame(() => {
       resize();
+      keepNoteInView(wrapper);
       input.focus({ preventScroll: true });
       input.setSelectionRange(input.value.length, input.value.length);
     });
