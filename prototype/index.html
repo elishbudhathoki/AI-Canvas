@@ -1,0 +1,1020 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#08080a" />
+    <title>AI Canvas</title>
+    <link rel="icon" type="image/svg+xml" href="./brand/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" />
+    <link rel="stylesheet" href="./styles.css?v=20261208-v61" />
+    <link rel="stylesheet" href="./studio.css?v=20261208-v61" />
+    <link rel="stylesheet" href="./vendor/xyflow.css?v=20261208-v61" />
+    <link rel="stylesheet" href="./nodes.css?v=20261208-v61" />
+  </head>
+  <body>
+    <main class="app-shell panel-collapsed">
+      <!-- Canvas fills the window; every control floats above it. -->
+      <section id="workspace" class="workspace" aria-label="Infinite canvas">
+        <div id="scene" class="scene"></div>
+
+        <section id="emptyState" class="empty-state">
+          <div class="hero-mark" aria-hidden="true"><img src="./brand/logo.svg" alt="" /></div>
+          <h1>Start creating</h1>
+          <p>Drop media or describe a shot.</p>
+          <div class="empty-starts">
+            <button id="emptyImportButton" class="empty-start" type="button"><span class="empty-start-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><span><strong>References</strong><small>Images, video, 3D</small></span></button>
+            <button id="emptyDrawButton" class="empty-start" type="button"><span class="empty-start-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span><span><strong>Blank image</strong><small>Sketch and notes</small></span></button>
+            <button id="emptyLinkButton" class="empty-start" type="button"><span class="empty-start-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span><strong>Paste a link</strong><small>Image or video URL</small></span></button>
+            <button id="emptyPromptButton" class="empty-start" type="button"><span class="empty-start-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.7 5.6L19.5 10l-5.8 1.4L12 17l-1.7-5.6L4.5 10l5.8-1.4L12 3Z"/></svg></span><span><strong>Write a prompt</strong><small>Use the bar below</small></span></button>
+          </div>
+          <button id="emptySetup" class="empty-setup" type="button" hidden><span class="pulse-dot" aria-hidden="true"></span><span>Connect AI</span><span id="emptyConnectButton" class="empty-setup-cta">Add key →</span></button>
+        </section>
+
+        <div id="modeHint" class="mode-hint" hidden>
+          <strong>Mark</strong>
+          <span>Draw a box on an image, then say what to use from it · Esc to finish</span>
+        </div>
+        <div id="activeScopeCanvasBadge" class="active-scope-canvas-badge" hidden><span id="activeScopeCanvasText"></span><button id="clearActiveScopeCanvasButton" type="button" aria-label="Show everything">Show all</button></div>
+        <div id="selectionBar" class="selection-bar" hidden role="toolbar" aria-label="Quick actions for selection"></div>
+      </section>
+
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-logo" src="./brand/logo.svg" alt="" />
+          <span class="brand-word">AI&nbsp;Canvas</span>
+        </div>
+        <nav class="project-tabs-shell" aria-label="Open projects">
+          <div id="projectTabs" class="project-tabs"></div>
+          <button id="topCreateProjectButton" class="project-tab-action" type="button" title="New or open project" aria-label="New or open project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <span id="saveText" class="save-state">Not saved yet</span>
+        </nav>
+
+        <div class="topbar-actions">
+          <button id="hubPill" class="hub-pill" type="button" title="AI connections"><span class="hub-dot" aria-hidden="true"></span><span id="hubPillText">Connect AI</span></button>
+          <button id="drawerToggle" class="top-icon" type="button" title="Chat and skills (Ctrl+\)" aria-label="Toggle side panel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg><span id="takesBadge" class="count-badge" hidden>0</span></button>
+          <button id="exportButton" class="top-icon" title="Export prompt &amp; references (@image1, @video1)" aria-label="Export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></button>
+          <button id="openProjectsButton" class="top-icon" type="button" title="All projects" aria-label="All projects"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z"/><path d="M3.5 7.5V5.7A1.7 1.7 0 0 1 5.2 4h4.1l2 2h7.5a1.7 1.7 0 0 1 1.7 1.7v1.8"/></svg></button>
+          <button id="commandPaletteButton" class="top-icon" type="button" title="Search and commands (Ctrl+K)" aria-label="Search and commands"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+          <button id="gpuChip" class="gpu-chip" type="button" hidden aria-haspopup="menu" title="Local ComfyUI is running"><i class="gpu-dot"></i><span>Local GPU</span></button>
+          <button id="toolbarSettingsButton" class="top-icon" type="button" title="Settings (Ctrl+,)" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.4 1a8 8 0 0 0-1.7-1L14.5 3h-5l-.4 3.1a8 8 0 0 0-1.7 1L5 6.1 3 9.5 5 11a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.4-1a8 8 0 0 0 1.7 1l.4 3.1h5l.4-3.1a8 8 0 0 0 1.7-1l2.4 1 2-3.4-2-1.5a7 7 0 0 0 .1-1Z"/></svg></button>
+        </div>
+      </header>
+
+      <aside class="toolbar" aria-label="Canvas tools">
+        <button class="tool active" data-tool="select" title="Select · V"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 13 9-6 1.2L9 19 5 3Z"/></svg></span><span class="tool-tip">Select <kbd>V</kbd></span></button>
+        <button class="tool" data-tool="region" title="Mark a region · R"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/></svg></span><span class="tool-tip">Mark a region <kbd>R</kbd></span></button>
+        <button class="tool" data-tool="hand" title="Pan · H or Space"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 12V7.8a1.5 1.5 0 0 1 3 0v3-5a1.5 1.5 0 0 1 3 0v5.1-4a1.5 1.5 0 0 1 3 0V12l.8-1.6a1.6 1.6 0 0 1 2.8 1.5l-2.6 5.2A5.2 5.2 0 0 1 12.5 20H11a5 5 0 0 1-4.7-3.3L4.4 12a1.5 1.5 0 0 1 2.8-1.1V12Z"/></svg></span><span class="tool-tip">Pan <kbd>H</kbd></span></button>
+        <button id="toolbarFilterButton" class="tool" type="button" title="Filter & focus · F"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5L4 5Z"/></svg></span><span class="tool-tip">Filter &amp; focus <kbd>F</kbd></span></button>
+        <button id="toolbarImportButton" class="tool" type="button" title="Add media · I"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg></span><span class="tool-tip">Add media <kbd>I</kbd></span></button>
+        <button id="toolbarNewCanvasButton" class="tool" type="button" title="Draw blank image · N" aria-label="Draw blank image"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span><span class="tool-tip">Draw blank image <kbd>N</kbd></span></button>
+        <div class="toolbar-divider"></div>
+        <button id="undoButton" class="tool" title="Undo · Ctrl Z" disabled><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 5 11l4 4"/><path d="M6 11h7a6 6 0 0 1 6 6"/></svg></span><span class="tool-tip">Undo <kbd>Ctrl Z</kbd></span></button>
+        <button id="redoButton" class="tool" title="Redo · Ctrl Y" disabled><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 4 4-4 4"/><path d="M18 11h-7a6 6 0 0 0-6 6"/></svg></span><span class="tool-tip">Redo <kbd>Ctrl Y</kbd></span></button>
+        <button id="clearButton" class="tool" title="Delete · Del" aria-label="Delete selected items"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></span><span class="tool-tip">Delete <kbd>Del</kbd></span></button>
+        <div class="toolbar-divider"></div>
+        <button id="toolbarFitButton" class="tool" type="button" title="Fit to screen · 0" aria-label="Fit everything in view"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/></svg></span><span class="tool-tip">Fit to screen <kbd>0</kbd></span></button>
+        <button id="toolbarShortcutsButton" class="tool" type="button" title="Shortcuts · ?" aria-label="Keyboard shortcuts"><span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></span><span class="tool-tip">Shortcuts <kbd>?</kbd></span></button>
+        <button id="collapseToolbarButton" class="tool toolbar-collapse" type="button" title="Hide tools" aria-label="Hide tools" hidden><span class="tool-icon"></span></button>
+        <input id="fileInput" type="file" accept="image/*,video/*,.glb,model/gltf-binary" multiple hidden />
+      </aside>
+
+      <!-- The creation dock: everything needed to make something, in one bar. -->
+      <section id="dock" class="dock" aria-label="Create">
+        <div id="dockAiPrompt" class="dock-ai-prompt" hidden>
+          <span class="dock-ai-icon" aria-hidden="true">✦</span>
+          <span class="dock-ai-text"><strong>AI prompt in use</strong><span id="dockAiPromptText"></span></span>
+          <button id="dockAiPromptEdit" class="dock-link" type="button">View &amp; edit</button>
+          <button id="clearPromptButton" class="dock-x" type="button" title="Stop using the AI prompt" aria-label="Stop using the AI prompt">×</button>
+        </div>
+        <div id="dockThread" class="dock-thread" hidden>
+          <img id="dockThreadThumb" alt="" />
+          <span class="dock-ai-text"><strong>Continuing from this result</strong><span id="dockThreadText">Describe the change.</span></span>
+          <button id="dockThreadView" class="dock-link" type="button">Thread</button>
+          <button id="dockThreadExit" class="dock-x" type="button" title="Start fresh instead" aria-label="Start fresh instead">×</button>
+        </div>
+        <div class="dock-body">
+          <div id="dockRefs" class="dock-refs" aria-label="References"></div>
+          <label class="dock-input">
+            <span class="visually-hidden">Describe what you want to create</span>
+            <textarea id="objectiveInput" rows="1" placeholder="Describe what you want to create…" spellcheck="true"></textarea>
+          </label>
+        </div>
+        <div class="dock-controls">
+          <div class="dock-settings-group">
+            <button id="kindButton" class="dock-pill kind-pill" type="button" aria-haspopup="dialog" title="Output type (1 Image · 2 Video · 3 3D)">
+              <span id="kindGlyph" class="kind-glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m6.5 16 3.5-3.5 3 3 2-2 2.5 2.5"/><circle cx="15.5" cy="9.5" r="1.3"/></svg></span>
+              <span id="kindButtonLabel">Image</span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="dock-meta-cluster" role="group" aria-label="Generation settings">
+              <button id="modelButton" class="dock-pill model-pill" type="button" aria-haspopup="dialog"><span id="modelAvatar" class="model-avatar" aria-hidden="true">A</span><span id="modelButtonLabel">Auto</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
+              <input id="modelIdInput" class="dock-model-id" type="text" placeholder="owner/model" spellcheck="false" autocomplete="off" hidden aria-label="Model ID" />
+              <span class="cluster-sep" aria-hidden="true"></span>
+              <button id="aspectButton" class="dock-pill aspect-pill" type="button" aria-haspopup="dialog" title="Generation settings"><span id="aspectGlyph" class="aspect-glyph" aria-hidden="true"></span><span id="aspectButtonLabel">Auto</span></button>
+              <span class="cluster-sep" aria-hidden="true"></span>
+              <button id="countButton" class="dock-pill count-pill" type="button" hidden tabindex="-1" aria-hidden="true">×1</button>
+            </div>
+          </div>
+          <span class="dock-spacer"></span>
+          <div class="dock-actions-group">
+            <button id="previewButton" class="dock-enhance is-primary" type="button" title="Have your prompt writer turn your words and references into a detailed prompt"><span id="writerGlyph" class="writer-glyph" aria-hidden="true">✳</span><span id="previewLabel">Get prompt</span></button>
+            <span id="dockCost" class="dock-cost" aria-live="polite" hidden></span>
+            <button id="studioCreateButton" class="dock-generate is-secondary" type="button"><span id="studioCreateLabel">Generate</span><kbd>↵</kbd></button>
+          </div>
+          <select id="modelSelect" hidden aria-hidden="true" tabindex="-1"></select>
+          <select id="aspectSelect" hidden aria-hidden="true" tabindex="-1">
+            <option value="">Auto</option><option value="1:1">1:1</option><option value="4:3">4:3</option><option value="3:4">3:4</option><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="21:9">21:9</option>
+          </select>
+          <select id="styleSelect" hidden aria-hidden="true" tabindex="-1"></select>
+        </div>
+        <p id="composerHint" class="dock-hint" role="status" aria-live="polite"></p>
+      </section>
+
+      <div id="popover" class="popover" hidden role="dialog"></div>
+
+      <aside id="panel" class="panel">
+        <div class="panel-tabs" role="tablist">
+          <button class="panel-tab active" data-tab="chat" role="tab"><span id="chatTabGlyph" class="writer-glyph tiny" aria-hidden="true">✳</span>Chat</button>
+          <button class="panel-tab" data-tab="skills" role="tab"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M8.5 10h7M8.5 13.5h7M8.5 17h4"/></svg>Skills<span id="skillsPinnedCount" class="tab-count" hidden>0</span></button>
+          <button id="collapsePanelButton" class="panel-close" title="Close (Ctrl+\)" aria-label="Close panel">×</button>
+        </div>
+
+        <div id="chatTab" class="panel-content chat-tab">
+          <header class="chat-head">
+            <button id="chatWriterButton" class="chat-writer" type="button" title="Choose who writes your prompts">
+              <span id="chatGlyph" class="writer-glyph" aria-hidden="true">✳</span>
+              <span class="chat-writer-copy"><strong id="chatTitle">Claude</strong><span id="chatSub"></span></span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div class="chat-head-actions">
+              <button id="chatHistoryToggle" class="chat-icon-button chat-history-btn" type="button" title="Chat threads: browse, search and switch" aria-label="Chat threads" aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+                <span class="chat-history-label">Threads</span>
+                <span id="chatHistoryCount" class="chat-history-badge" hidden>0</span>
+              </button>
+              <button id="chatNew" class="chat-icon-button" type="button" title="New chat thread" aria-label="New chat thread"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+            </div>
+          </header>
+          <div class="chat-body">
+            <div id="chatHistoryDrawer" class="chat-history-drawer" hidden aria-label="Chat thread history">
+              <div class="chat-history-head">
+                <strong>Chat threads</strong>
+                <button id="chatHistoryNew" class="button secondary small" type="button">+ New thread</button>
+              </div>
+              <input id="chatHistorySearch" class="chat-history-search" type="search" placeholder="Search threads…" aria-label="Search chat threads" />
+              <div id="chatHistoryList" class="chat-history-list"></div>
+            </div>
+            <div id="chatLog" class="chat-log" aria-live="polite"></div>
+            <button id="chatScrollDown" class="chat-scroll-down" type="button" hidden title="Scroll to bottom" aria-label="Scroll to bottom"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+          </div>
+          <div class="chat-composer-dock">
+            <form id="chatForm" class="chat-composer">
+              <div id="chatSlashMenu" class="chat-slash" hidden role="listbox" aria-label="Skills"></div>
+              <div id="chatDropHint" class="chat-drop-hint" hidden>Drop to use this skill in your next message</div>
+              <div id="chatAttachments" class="chat-attachments"></div>
+              <textarea id="chatInput" rows="1" placeholder="Reply…" aria-label="Message to your prompt writer"></textarea>
+              <div class="chat-composer-row">
+                <button id="chatSkillButton" class="chat-tool" type="button" title="Use a skill in this message (type /)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M8.5 10h7M8.5 13.5h7"/></svg>Skill</button>
+                <small id="chatContext" class="chat-context"></small>
+                <button id="chatSend" class="chat-send" type="submit" aria-label="Send" title="Send (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7v5a3 3 0 0 1-3 3H6m0 0 4-4m-4 4 4 4"/></svg></button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div id="skillsTab" class="panel-content skills-tab" hidden>
+          <div id="skillsBrowse" class="skills-browse">
+            <div class="skills-head">
+              <div><strong>Skills</strong><small>Your prompt-writing rules from Claude, Codex, Gemini and AI Canvas. <b>Pinned</b> skills guide every prompt. Drag one onto <b>Chat</b> or type <kbd>/</kbd> in the chat to use it once.</small></div>
+              <button id="skillsNew" class="button secondary small" type="button">New</button>
+            </div>
+            <form id="skillsNewForm" class="skills-new-form" hidden>
+              <input id="skillsNewName" type="text" maxlength="80" placeholder="Skill name, e.g. Cinematic portraits" autocomplete="off" required />
+              <select id="skillsNewFolder" aria-label="Save skill in folder"><option value="">AI Canvas (local skills folder)</option></select>
+              <div><button class="button primary small" type="submit">Create</button><button id="skillsNewCancel" class="button ghost small" type="button">Cancel</button></div>
+            </form>
+            <div class="skills-search-row">
+              <input id="skillsSearch" type="search" placeholder="Search skills…" aria-label="Search skills" />
+              <button id="skillsFoldersButton" class="text-button" type="button" title="Add custom skill folders in Settings">Folders</button>
+              <button id="skillsRescan" class="text-button" type="button" title="Look for new or changed skills">Rescan</button>
+            </div>
+            <div id="skillsFilters" class="skills-filters"></div>
+            <div id="skillsList" class="skills-list"></div>
+          </div>
+          <div id="skillEditor" class="skill-editor" hidden>
+            <header class="skill-editor-head">
+              <button id="skillBack" class="chat-icon-button" type="button" title="Back to skills" aria-label="Back to skills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+              <span id="skillEditorGlyph" class="skill-src" aria-hidden="true"></span>
+              <div class="skill-editor-title"><strong id="skillEditorName"></strong><small id="skillEditorPath"></small></div>
+              <button id="skillEditorPin" class="skill-pin" type="button" title="Always use this skill when writing prompts"></button>
+            </header>
+            <div class="skill-editor-tabs" role="tablist">
+              <button type="button" data-skill-view="edit" class="on">Edit</button>
+              <button type="button" data-skill-view="preview">Preview</button>
+              <span id="skillEditorDirty" class="skill-dirty" hidden>Unsaved</span>
+            </div>
+            <textarea id="skillEditorText" class="skill-editor-text" spellcheck="false" aria-label="Skill file"></textarea>
+            <div id="skillEditorPreview" class="skill-preview md" hidden></div>
+            <footer class="skill-editor-foot">
+              <small id="skillEditorStatus"></small>
+              <button id="skillUseInChat" class="button secondary small" type="button">Use in chat</button>
+              <button id="skillSave" class="button primary small" type="button">Save</button>
+            </footer>
+          </div>
+        </div>
+
+        <div id="promptTab" class="panel-content" hidden>
+          <section id="threadView" class="thread-view" hidden aria-label="Thread"></section>
+          <section id="activityList" class="activity" aria-live="polite"></section>
+          <div id="takesList" class="takes-list"></div>
+
+          <div id="promptOutputBlock" class="prompt-output-block" hidden>
+            <div class="section-heading">
+              <span>AI prompt</span>
+              <div class="prompt-heading-actions">
+                <button id="restorePromptButton" class="text-button" type="button">Restore</button>
+                <button id="regeneratePromptButton" class="text-button" type="button">Rewrite</button>
+                <button id="copyPromptButton" class="text-button" type="button">Copy</button>
+              </div>
+            </div>
+            <p id="promptStatus" class="prompt-status" role="status" aria-live="polite"></p>
+            <textarea id="promptOutput" rows="8" aria-label="Editable prompt" spellcheck="true"></textarea>
+            <div id="promptErrorActions" class="prompt-error-actions" hidden>
+              <button id="retryDraftButton" class="button secondary" type="button">Try again</button>
+            </div>
+          </div>
+
+          <section id="videoJobsBlock" class="video-jobs-block" hidden aria-live="polite">
+            <div class="section-heading"><span>Link imports</span><small id="videoJobCount">0</small></div>
+            <div id="videoJobList" class="video-job-list"></div>
+          </section>
+
+          <details class="studio-details" id="referencesDetails">
+            <summary><span>Marked references</span><small id="cropCount">0</small></summary>
+            <section class="scope-panel" aria-label="Focus">
+              <div class="scope-panel-head"><div><strong id="scopeTitle">All references</strong><small id="scopeDescription">Every marked reference is included.</small></div></div>
+              <div class="scope-panel-actions"><button id="setActiveScopeButton" class="button secondary" type="button">Focus on selection <kbd>Shift A</kbd></button><button id="clearActiveScopeButton" class="text-button" type="button" hidden>Clear focus</button></div>
+            </section>
+            <section class="groups-panel" aria-label="Groups">
+              <div class="groups-panel-head"><strong>Groups</strong><button id="createGroupButton" class="text-button" type="button">Group selection <kbd>Ctrl G</kbd></button></div>
+              <div id="groupShelf" class="group-shelf"><small>Select images to make a group.</small></div>
+            </section>
+            <div id="referenceList" class="reference-list"><p class="muted">Press R, draw a box on an image, and say what to take from it.</p></div>
+          </details>
+
+          <details class="studio-details prompt-advanced"><summary><span>Prompt-writing rules</span><small>Optional</small></summary><div class="field prompt-template-field">
+            <div class="field-heading-row">
+              <span>How should AI structure prompts?</span>
+              <div>
+                <button id="saveInstructionTemplateButton" class="text-button" type="button">Save</button>
+                <button id="importInstructionTemplateButton" class="text-button" type="button">Import</button>
+              </div>
+            </div>
+            <textarea id="formatInput" rows="4" placeholder="e.g. Separate Character, Wardrobe, Environment and Lighting sections."></textarea>
+            <form id="instructionTemplateNameForm" class="instruction-template-name-form" hidden>
+              <label for="instructionTemplateNameInput">Template name</label>
+              <div><input id="instructionTemplateNameInput" type="text" maxlength="80" required placeholder="e.g. Cinematic portrait" autocomplete="off" /><button class="button primary" type="submit">Save</button><button id="cancelInstructionTemplateNameButton" class="button secondary" type="button">Cancel</button></div>
+              <small id="instructionTemplateNameError" hidden></small>
+            </form>
+            <input id="instructionTemplateFileInput" type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden />
+            <div id="instructionTemplateShelf" class="instruction-template-shelf" aria-label="Prompt templates"></div>
+          </div></details>
+        </div>
+
+        <div id="selectionTab" class="panel-content" hidden>
+          <div id="selectionEmpty" class="selection-empty">
+            <span class="selection-empty-icon" aria-hidden="true">◇</span><strong>Nothing selected</strong><p>Select an item.</p>
+          </div>
+          <div id="selectionDetails" hidden></div>
+        </div>
+
+        <div id="projectsTab" class="panel-content" hidden>
+          <div class="projects-hero">
+            <div class="projects-hero-row">
+              <span>Projects folder</span>
+              <button id="openCurrentProjectFolderButton" class="text-button" type="button" title="Open active project folder">Open folder</button>
+            </div>
+            <strong id="currentProjectName">No project loaded</strong>
+            <small id="projectsFolderPath">Start the local server to manage project folders.</small>
+          </div>
+          <div class="project-create-row">
+            <input id="newProjectNameInput" type="text" placeholder="New project name" maxlength="100" />
+            <button id="createProjectButton" class="button primary" type="button">Create</button>
+          </div>
+          <button id="saveProjectButton" class="button secondary project-save-button" type="button" disabled>Save current project</button>
+          <div class="section-heading">
+            <span>All projects</span>
+            <button id="refreshProjectsButton" class="text-button" type="button">Rescan</button>
+          </div>
+          <div id="projectList" class="project-list"><p class="muted">No projects loaded.</p></div>
+        </div>
+      </aside>
+      <button id="expandPanelButton" class="expand-panel" hidden aria-hidden="true" tabindex="-1"></button>
+
+      <footer class="statusbar">
+        <span id="statusText" class="status-text">Ready</span>
+        <span id="zoomText" class="zoom-chip" title="Zoom · 0 fits everything">100%</span>
+      </footer>
+
+      <!-- Settings: every connection and preference in one place -->
+      <section id="settingsSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+        <div class="sheet-card">
+          <nav class="sheet-nav" aria-label="Settings sections">
+            <div class="sheet-brand"><img src="./brand/logo.svg" alt="" /><strong id="settingsTitle">Settings</strong></div>
+            <button type="button" data-section="overview" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM13 4v5h7V4zM4 20h7v-5H4z"/></svg><span>Overview</span><i class="nav-dot" data-nav-dot="overview" hidden></i></button>
+            <div class="sheet-nav-group">Connect</div>
+            <button type="button" data-section="connections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7H7a5 5 0 0 0 0 10h2M15 7h2a5 5 0 0 1 0 10h-2M8 12h8"/></svg><span>Cloud &amp; API keys</span><i class="nav-dot" data-nav-dot="connections" hidden></i></button>
+            <button type="button" data-section="claude"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="12" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Your AI apps</span><i class="nav-dot" data-nav-dot="claude" hidden></i></button>
+            <button type="button" data-section="comfy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span>ComfyUI · local GPU</span><i class="nav-dot" data-nav-dot="comfy" hidden></i></button>
+            <button type="button" data-section="mcp"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7M8.3 13l7.4 4"/></svg><span>MCP servers</span><i class="nav-dot" data-nav-dot="mcp" hidden></i></button>
+            <div class="sheet-nav-group">Workspace</div>
+            <button type="button" data-section="skills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M15 4.5V8h4M8.5 12h7M8.5 15.5h5"/></svg><span>Skills</span><i class="nav-dot" data-nav-dot="skills" hidden></i></button>
+            <button type="button" data-section="storage"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></svg><span>Storage</span><i class="nav-dot" data-nav-dot="storage" hidden></i></button>
+            <button type="button" data-section="writer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg><span>Advanced</span><i class="nav-dot" data-nav-dot="writer" hidden></i></button>
+
+          </nav>
+          <div class="sheet-body">
+            <button class="sheet-close" type="button" data-action="close-settings" aria-label="Close settings">×</button>
+
+            <section data-panel="overview">
+              <h2>Overview</h2>
+              <p class="sheet-lede">What's connected.</p>
+              <div id="overviewTiles" class="overview-tiles"></div>
+              <h3>Defaults <small>default models</small></h3>
+              <div class="defaults-card">
+                <div class="defaults-grid">
+                  <label><span>Prompt writer</span><select id="defaultWriter"></select></label>
+                  <label><span>Image model</span><select id="defaultModel-image" data-kind="image"></select></label>
+                  <label><span>Video model</span><select id="defaultModel-video" data-kind="video"></select></label>
+                  <label><span>3D model</span><select id="defaultModel-3d" data-kind="3d"></select></label>
+                </div>
+              </div>
+              <h3>Export</h3>
+              <div class="export-settings-body">
+                <input id="highestQualityMediaInput" type="checkbox" checked hidden />
+                <div class="export-quality-note"><strong>Source quality</strong><small>Images and video frames export at original resolution. Frames use lossless PNG.</small></div>
+                <label class="setting-toggle"><input id="copyPromptOnExportInput" type="checkbox" checked /><span><strong>Copy prompt after export</strong><small>Put the prompt on the clipboard.</small></span></label>
+                <label class="setting-toggle"><input id="openFolderOnExportInput" type="checkbox" checked /><span><strong>Open the folder after export</strong><small>Reveal the timestamped package.</small></span></label>
+              </div>
+            </section>
+
+            <section data-panel="mcp" hidden>
+              <h2>MCP servers</h2>
+              <p class="sheet-lede">Tools from MCP servers.</p>
+              <div id="mcpList" class="connection-list"></div>
+              <form id="mcpAddForm" class="mcp-add">
+                <input id="mcpAddTarget" type="text" placeholder="MCP address (https://…) or a command (npx some-mcp-server)" spellcheck="false" autocomplete="off" aria-label="MCP address or command" />
+                <input id="mcpAddName" type="text" placeholder="Name (optional)" autocomplete="off" aria-label="Connection name" />
+                <button class="button primary" type="submit">Connect</button>
+                <details class="mcp-token"><summary>Have an access token instead of signing in?</summary><input id="mcpAddToken" type="password" placeholder="Paste the token" autocomplete="off" aria-label="Access token" /></details>
+              </form>
+            </section>
+
+            <section data-panel="connections" hidden>
+              <h2>Cloud &amp; API keys</h2>
+              <p class="sheet-lede">Paste a key. Stored securely.</p>
+              <h3>Add a connection</h3>
+              <form id="quickKeyForm" class="quick-key">
+                <input id="quickKeyInput" type="password" placeholder="Paste an API key (VidLab, Gemini, OpenAI, Claude…)" autocomplete="off" spellcheck="false" aria-label="API key" />
+                <button class="button primary" type="submit">Connect</button>
+              </form>
+              <p id="quickKeyStatus" class="quick-key-status" role="status" aria-live="polite"></p>
+              <div id="universalCard"></div>
+              <h3>Services</h3>
+              <div id="personalConnections" class="connection-list"></div>
+              <h3>Add-ons</h3>
+              <div id="addonConnections" class="connection-list"></div>
+            </section>
+
+
+            <section data-panel="writer" hidden>
+              <h2>Advanced</h2>
+              <p class="sheet-lede">Prompt writer options.</p>
+
+              <div id="settingsTab">
+                <div id="aiSettings" class="ai-settings">
+                  <div class="ai-settings-body">
+                    <div class="provider-advanced-grid">
+                      <label><span>Service</span>
+                        <select id="providerInput">
+                          <option value="claude_cli">Claude (your subscription)</option>
+                          <option value="vidlab">VidLab (Claude, Gemini)</option>
+                          <option value="gemini">Google Gemini</option>
+                          <option value="openai">OpenAI</option>
+                          <option value="anthropic">Anthropic Claude</option>
+                          <option value="openrouter">OpenRouter</option>
+                          <option value="groq">Groq</option>
+                          <option value="xai">xAI Grok</option>
+                          <option value="mistral">Mistral</option>
+                          <option value="custom">Custom API</option>
+                        </select>
+                      </label>
+                      <label><span>Model</span><select id="modelInput"></select></label>
+                      <label class="provider-custom-model"><span>Custom model ID <small>(optional)</small></span><input id="customModelInput" type="text" placeholder="e.g. provider/vision-model" spellcheck="false" /></label>
+                      <label id="customApiBaseField" hidden><span>API base URL</span><input id="customApiBaseInput" type="url" placeholder="http://127.0.0.1:1234/v1" spellcheck="false" /></label>
+                      <label><span>Image detail</span>
+                        <select id="imageDetailInput">
+                          <option value="auto">Auto</option>
+                          <option value="high" selected>High</option>
+                          <option value="original">Original crop detail</option>
+                          <option value="low">Low · faster</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="provider-key-field" id="customKeyField"><span>Custom API key</span><input id="apiKeyInput" type="password" placeholder="Only for Custom API" autocomplete="off" spellcheck="false" /></label>
+                    <div class="provider-actions">
+                      <button id="saveProviderButton" class="button secondary" type="button">Save custom key</button>
+                      <button id="removeProviderButton" class="button ghost" type="button" hidden>Remove key</button>
+                    </div>
+                    <div id="providerConnection" class="provider-connection neutral" role="status" aria-live="polite">
+                      <span class="provider-connection-dot" aria-hidden="true"></span>
+                      <span><strong id="providerConnectionTitle">Checking connection</strong><small id="keyHint">Looking for the local AI Canvas server…</small></span>
+                    </div>
+                    <small id="providerStatus" class="provider-privacy"></small>
+                    <button id="mockDraftButton" class="button ghost" type="button">Build a prompt without AI</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section data-panel="claude" hidden>
+              <h2>Your AI apps</h2>
+              <p class="sheet-lede">Use apps you already have.</p>
+              <div id="localAppsList" class="local-apps"><p class="muted">Looking for AI apps on this computer…</p></div>
+              <p class="sheet-note">Each app runs on this computer in its own non-interactive mode, signed in with your own plan, and can only read your reference images. AI Canvas never sees your login. <button id="localAppsRecheck" class="text-button" type="button">Check again</button></p>
+              <h3>Let Claude drive the canvas (MCP)</h3>
+              <div class="claude-status" id="claudeStatus"><span class="hub-dot"></span><span>Waiting for Claude to connect…</span></div>
+              <div class="copy-block"><div class="copy-block-head"><strong>Claude Code</strong><button class="text-button" type="button" data-copy="claudeCodeCommand">Copy</button></div><pre id="claudeCodeCommand">Loading…</pre></div>
+              <div class="copy-block"><div class="copy-block-head"><strong>Claude Desktop</strong><small>Settings → Developer → Edit config</small><button class="text-button" type="button" data-copy="claudeDesktopConfig">Copy</button></div><pre id="claudeDesktopConfig">Loading…</pre></div>
+              <p class="sheet-note">Then ask Claude something like <em>"Look at my AI Canvas references and write a cinematic prompt"</em> or <em>"Make three variations of my selection."</em></p>
+            </section>
+
+            <section data-panel="skills" hidden>
+              <h2>Custom skill folders</h2>
+              <p class="sheet-lede">Folders of SKILL.md skills.</p>
+              <form id="customSkillFolderForm" class="quick-key">
+                <input id="customSkillFolderInput" type="text" placeholder="e.g. C:\Users\you\my-skills or click Browse…" autocomplete="off" spellcheck="false" aria-label="Custom skill folder path" />
+                <button id="customSkillFolderBrowse" class="button secondary" type="button">Browse…</button>
+                <button class="button primary" type="submit">Add</button>
+              </form>
+              <p id="customSkillFolderStatus" class="quick-key-status" role="status" aria-live="polite"></p>
+              <div id="customSkillFolderList" class="skill-folder-list"></div>
+              <h3>Built-in locations</h3>
+              <p class="sheet-note">Scanned automatically on this computer.</p>
+              <div id="defaultSkillFolderList" class="skill-folder-list"></div>
+            </section>
+
+            <section data-panel="storage" hidden>
+              <h2>Storage</h2>
+              <p class="sheet-lede">Each project keeps its own files.</p>
+              <div id="storageSummary" class="storage-summary"><p class="muted">Measuring…</p></div>
+              <div class="storage-actions">
+                <div class="storage-action" id="optimizeRow" hidden><div><strong>Move legacy shared files into project folders</strong><small>Older projects used a shared folder. Copying them into each project folder makes every project self-contained.</small></div><button id="storageOptimize" class="button primary small" type="button">Move to projects</button></div>
+                <div class="storage-action"><div><strong>Unused media across projects</strong><small id="storageUnusedText">Saved files no canvas or template uses.</small></div><button id="storageClean" class="button secondary small" type="button">Clean all</button></div>
+                <div class="storage-action"><div><strong>Video preview cache</strong><small id="storageCacheText">Fast-scrub copies inside project folders. Rebuilt automatically when needed.</small></div><button id="storageCache" class="button secondary small" type="button">Clear all</button></div>
+                <div class="storage-action" id="trashRow" hidden><div><strong>Legacy shared trash</strong><small id="storageTrashText">Old trash waiting to be emptied.</small></div><button id="storageTrash" class="button ghost small" type="button">Empty now</button></div>
+              </div>
+              <h3>Projects</h3>
+              <div id="storageProjects" class="storage-projects"></div>
+              <p class="sheet-note" id="storageRoot"></p>
+            </section>
+
+            <section data-panel="comfy" hidden>
+              <h2>ComfyUI · local GPU</h2>
+              <p class="sheet-lede">Free, on your own GPU.</p>
+
+              <div class="comfy-status-card">
+                <div class="comfy-status-meta">
+                  <span id="comfyStatusDot" class="hub-dot"></span>
+                  <div>
+                    <strong id="comfyStatusTitle">Checking ComfyUI…</strong>
+                    <small id="comfyStatusSub">http://127.0.0.1:8188</small>
+                  </div>
+                </div>
+                <div class="comfy-status-actions">
+                  <button id="comfyStartBtn" class="button primary small" type="button">Start</button>
+                  <button id="comfyStopBtn" class="button secondary small" type="button" hidden>Stop</button>
+                  <button id="comfyFreeVramBtn" class="button ghost small" type="button" title="Unload models from GPU VRAM">Free VRAM</button>
+                </div>
+              </div>
+
+              <div id="comfyFound" class="comfy-found" hidden></div>
+              <div id="comfyStarter" class="comfy-starter" hidden>
+                <div><strong>Start with ready-made workflows</strong><small id="comfyStarterSub">Text to image and image to image, built from a model you have installed.</small></div>
+                <button id="comfyStarterBtn" class="button primary small" type="button">Add starter workflows</button>
+              </div>
+              <h3>Setup</h3>
+              <form id="comfyConfigForm" class="comfy-config-form">
+                <label class="comfy-field">
+                  <span>ComfyUI folder</span>
+                  <div class="comfy-path-row">
+                    <input id="comfyInstallDir" type="text" placeholder="Path to your ComfyUI folder (containing main.py)" spellcheck="false" autocomplete="off" />
+                    <button id="comfyBrowseDir" class="button secondary small" type="button">Browse…</button>
+                  </div>
+                </label>
+                <div class="comfy-grid-2">
+                  <label class="comfy-field">
+                    <span>Server URL</span>
+                    <input id="comfyServerUrl" type="url" value="http://127.0.0.1:8188" spellcheck="false" />
+                  </label>
+                  <label class="comfy-field">
+                    <span>Launch flags <small>(optional)</small></span>
+                    <input id="comfyExtraArgs" type="text" placeholder="e.g. --lowvram --fast" spellcheck="false" />
+                  </label>
+                </div>
+                <div class="comfy-config-foot">
+                  <label class="setting-toggle compact"><input id="comfyAutoStart" type="checkbox" checked /><span>Auto-start silently in background when a workflow runs</span></label>
+                  <button class="button secondary small" type="submit">Save settings</button>
+                </div>
+              </form>
+
+              <h3>Your workflows</h3>
+              <div class="comfy-import-bar">
+                <input id="comfyWorkflowFileInput" type="file" accept=".json,application/json" hidden />
+                <button id="comfyImportWorkflowBtn" class="button primary small" type="button">+ Import ComfyUI API JSON</button>
+                <small class="muted">In ComfyUI: <em>Workflow → Export (API Format)</em></small>
+              </div>
+
+              <form id="comfyBindForm" class="comfy-bind-form" hidden>
+                <div class="comfy-grid-2">
+                  <label class="comfy-field">
+                    <span>Shortcut name</span>
+                    <input id="comfyBindName" type="text" placeholder="e.g. Flux Relight or Wan I2V" maxlength="60" required />
+                  </label>
+                  <label class="comfy-field">
+                    <span>Use as</span>
+                    <select id="comfyBindKind">
+                      <option value="image">Image model (in Model picker)</option>
+                      <option value="video">Video model (in Model picker)</option>
+                      <option value="tool">1-click Image / Video Tool shortcut</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="comfy-grid-2">
+                  <label class="comfy-field">
+                    <span>Prompt node <small>(gets Prompt bar text)</small></span>
+                    <select id="comfyBindPrompt"></select>
+                  </label>
+                  <label class="comfy-field">
+                    <span>Output node <small>(returns result)</small></span>
+                    <select id="comfyBindOutput"></select>
+                  </label>
+                </div>
+                <div class="comfy-grid-2">
+                  <label class="comfy-field">
+                    <span>Primary Image input <small>(LoadImage)</small></span>
+                    <select id="comfyBindImage1"></select>
+                  </label>
+                  <label class="comfy-field">
+                    <span>Secondary Image / Video input</span>
+                    <select id="comfyBindSecondary"></select>
+                  </label>
+                </div>
+                <div class="comfy-bind-foot">
+                  <label class="setting-toggle compact"><input id="comfyBindRandomSeed" type="checkbox" checked /><span>Randomize seed per run</span></label>
+                  <div>
+                    <button id="comfyBindCancel" class="button ghost small" type="button">Cancel</button>
+                    <button class="button primary small" type="submit">Save shortcut</button>
+                  </div>
+                </div>
+              </form>
+
+              <div id="comfyWorkflowList" class="comfy-workflow-list"></div>
+            </section>
+
+
+          </div>
+        </div>
+      </section>
+
+      <section id="commandPalette" class="palette" hidden role="dialog" aria-modal="true" aria-label="Command palette">
+        <div class="palette-card">
+          <div class="palette-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><input id="paletteInput" type="text" placeholder="Type a command, a project, or a prompt…" autocomplete="off" spellcheck="false" aria-label="Command" /></div>
+          <div id="paletteList" class="palette-list" role="listbox"></div>
+          <footer class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> run</span><span><kbd>Esc</kbd> close</span></footer>
+        </div>
+      </section>
+
+      <section id="shortcutSheet" class="sheet shortcut-sheet" hidden role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+        <div class="sheet-card narrow">
+          <div class="sheet-body">
+            <button class="sheet-close" type="button" data-action="close-shortcuts" aria-label="Close">×</button>
+            <h2>Keyboard shortcuts</h2>
+            <div id="shortcutGrid" class="shortcut-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="folderPickerSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="folderPickerTitle">
+        <div class="sheet-card folder-picker-card">
+          <header class="folder-picker-head">
+            <div>
+              <strong id="folderPickerTitle">Browse folders</strong>
+              <small id="folderPickerSubtitle">Choose a local folder on this computer</small>
+            </div>
+            <div class="folder-picker-head-actions">
+              <button id="folderPickerCopy" class="button secondary small" type="button">Copy path</button>
+              <button class="sheet-close static" type="button" data-action="close-folder-picker" aria-label="Close">×</button>
+            </div>
+          </header>
+          <form id="folderPickerPathForm" class="folder-picker-bar">
+            <button id="folderPickerUp" class="button secondary small" type="button" title="Parent folder">↑ Up</button>
+            <input id="folderPickerPath" type="text" autocomplete="off" spellcheck="false" aria-label="Folder path" />
+            <button class="button secondary small" type="submit">Go</button>
+          </form>
+          <div class="folder-picker-body">
+            <aside class="folder-picker-sidebar">
+              <div class="folder-picker-section-title">Quick places</div>
+              <div id="folderPickerQuick" class="folder-picker-quick"></div>
+              <div class="folder-picker-section-title">Drives</div>
+              <div id="folderPickerDrives" class="folder-picker-drives"></div>
+            </aside>
+            <div id="folderPickerList" class="folder-picker-list" role="listbox" aria-label="Folders"></div>
+          </div>
+          <footer class="folder-picker-foot">
+            <p id="folderPickerBanner" class="folder-picker-banner" hidden></p>
+            <div class="folder-picker-foot-actions">
+              <button class="button ghost small" type="button" data-action="close-folder-picker">Close</button>
+              <button id="folderPickerSelect" class="button primary small" type="button">Select this folder</button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <section id="modelViewerSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-label="3D viewer">
+        <div class="sheet-card viewer-card">
+          <div class="viewer-head"><strong id="modelViewerTitle">3D model</strong><div><a id="modelViewerDownload" class="button secondary" download>Download .glb</a><button class="sheet-close static" type="button" data-action="close-model-viewer" aria-label="Close">×</button></div></div>
+          <div id="modelViewerStage" class="viewer-stage"></div>
+          <small class="viewer-hint">Drag to orbit · scroll to zoom · right-drag to pan</small>
+        </div>
+      </section>
+
+      <div id="toasts" class="toasts" aria-live="polite"></div>
+
+      <section id="videoFrameViewer" class="video-frame-viewer" hidden role="dialog" aria-modal="true" aria-label="Video studio">
+        <div class="video-frame-viewer-card video-studio-card">
+          <header class="video-frame-viewer-header video-studio-header">
+            <div>
+              <strong data-field="viewer-title">Video Studio</strong>
+              <span class="viewer-meta-line">
+                <span data-field="viewer-resolution"></span>
+                <span class="viewer-meta-separator">•</span>
+                <span id="viewerFpsBadge">30 fps</span>
+                <span class="viewer-meta-separator">•</span>
+                <span data-field="viewer-duration">0:00</span>
+              </span>
+            </div>
+            <button class="icon-button video-frame-viewer-close" type="button" data-action="close-frame-viewer" aria-label="Close video studio">×</button>
+          </header>
+
+          <div class="video-studio-workspace">
+            <div class="video-studio-monitor">
+              <div class="video-frame-viewer-stage">
+                <video data-field="viewer-video" class="video-frame-viewer-video" muted playsinline preload="auto"></video>
+                <div id="viewerCropOverlay" class="viewer-crop-overlay" hidden>
+                  <div id="viewerCropBox" class="viewer-crop-box">
+                    <span id="viewerCropDims" class="viewer-crop-dims"></span>
+                    <span class="viewer-crop-handle nw" data-crop-handle="nw"></span>
+                    <span class="viewer-crop-handle n" data-crop-handle="n"></span>
+                    <span class="viewer-crop-handle ne" data-crop-handle="ne"></span>
+                    <span class="viewer-crop-handle e" data-crop-handle="e"></span>
+                    <span class="viewer-crop-handle se" data-crop-handle="se"></span>
+                    <span class="viewer-crop-handle s" data-crop-handle="s"></span>
+                    <span class="viewer-crop-handle sw" data-crop-handle="sw"></span>
+                    <span class="viewer-crop-handle w" data-crop-handle="w"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="video-studio-transport-bar">
+                <div class="viewer-time-readout">
+                  <output data-field="viewer-time">0:00.000</output>
+                  <span id="viewerFrameIndex" class="viewer-frame-index">f 0</span>
+                </div>
+
+                <div class="viewer-transport" role="group" aria-label="Playback and trim markers">
+                  <button class="button ghost small" data-action="trim-set-in" type="button" title="Set In point (I)">In [</button>
+                  <button class="viewer-icon-button" data-action="viewer-previous-frame" type="button" aria-label="Previous frame" title="Previous frame (←)">‹</button>
+                  <button class="viewer-play-button" data-action="viewer-play" type="button" aria-label="Play video" title="Play / Pause (Space)">▶</button>
+                  <button class="viewer-icon-button" data-action="viewer-next-frame" type="button" aria-label="Next frame" title="Next frame (→)">›</button>
+                  <button class="button ghost small" data-action="trim-set-out" type="button" title="Set Out point (O)">] Out</button>
+                  <button id="viewerLoopTrim" class="viewer-loop-btn on" type="button" aria-pressed="true" title="Loop playback within In/Out trim range">↻ Loop</button>
+                </div>
+
+                <div class="viewer-export-area">
+                  <div class="viewer-export-actions" role="group" aria-label="Capture frames to canvas">
+                    <button class="viewer-quick-export" data-action="viewer-export-first-frame" type="button" aria-label="Export first frame" title="Export first frame as image">
+                      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4.25v11.5M15.5 5.5 8.5 10l7 4.5z"/></svg>
+                    </button>
+                    <button id="viewerMarkFrame" class="button secondary small" type="button" title="Add this frame to canvas and mark a region on it">⌖ Mark frame</button>
+                    <button class="button primary small viewer-export-button" data-action="viewer-export-frame" type="button" title="Export current frame as PNG image to canvas">Export frame</button>
+                    <button class="viewer-quick-export" data-action="viewer-export-last-frame" type="button" aria-label="Export last frame" title="Export last frame as image">
+                      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 4.25v11.5M4.5 5.5l7 4.5-7 4.5z"/></svg>
+                    </button>
+                  </div>
+                  <output class="viewer-export-feedback" data-field="viewer-export-status" aria-live="polite"></output>
+                </div>
+              </div>
+            </div>
+
+            <aside class="video-studio-inspector" aria-label="Clip adjustments">
+              <div class="viewer-inspector-scroll">
+                <section class="viewer-inspector-section">
+                  <div class="viewer-inspector-head">
+                    <strong>Trim range</strong>
+                    <button type="button" class="text-button" data-action="trim-reset">Reset all</button>
+                  </div>
+                  <div class="viewer-trim-readouts">
+                    <div><span>In</span><strong id="viewerTrimIn">0:00.000</strong></div>
+                    <div><span>Duration</span><strong id="viewerTrimDuration">0.00s</strong></div>
+                    <div><span>Out</span><strong id="viewerTrimOut">0:00.000</strong></div>
+                  </div>
+                </section>
+
+                <section class="viewer-inspector-section">
+                  <div class="viewer-inspector-head"><strong>Crop frame</strong></div>
+                  <select id="viewerCropAspect" aria-label="Crop aspect ratio">
+                    <option value="off">Off (full frame)</option>
+                    <option value="free">Freehand crop</option>
+                    <option value="16:9">16:9 Landscape</option>
+                    <option value="9:16">9:16 Vertical</option>
+                    <option value="1:1">1:1 Square</option>
+                    <option value="4:5">4:5 Portrait</option>
+                  </select>
+                </section>
+
+                <section class="viewer-inspector-section">
+                  <div class="viewer-inspector-head"><strong>Output format</strong></div>
+                  <div class="viewer-inspector-fields">
+                    <label><span>Resolution</span>
+                      <select id="viewerEditResolution">
+                        <option value="original">Original</option>
+                        <option value="1080p">1080p HD</option>
+                        <option value="720p">720p HD</option>
+                        <option value="480p">480p SD</option>
+                        <option value="custom">Custom W×H</option>
+                      </select>
+                    </label>
+                    <div id="viewerCustomResWrap" class="viewer-custom-res" hidden>
+                      <input id="viewerCustomWidth" type="number" min="64" max="3840" step="2" aria-label="Width" />
+                      <span>×</span>
+                      <input id="viewerCustomHeight" type="number" min="64" max="3840" step="2" aria-label="Height" />
+                    </div>
+                    <label><span>Frame rate</span>
+                      <select id="viewerEditFps">
+                        <option value="original">Original</option>
+                        <option value="24">24 fps</option>
+                        <option value="30">30 fps</option>
+                        <option value="60">60 fps</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    </label>
+                    <input id="viewerCustomFps" class="viewer-custom-fps" type="number" min="1" max="120" step="1" value="30" hidden aria-label="Custom FPS" />
+                  </div>
+                </section>
+
+                <section class="viewer-inspector-section">
+                  <div class="viewer-inspector-head"><strong>Speed &amp; transform</strong></div>
+                  <div class="viewer-inspector-fields">
+                    <label><span>Speed</span>
+                      <select id="viewerEditSpeed">
+                        <option value="0.5">0.5×</option>
+                        <option value="0.75">0.75×</option>
+                        <option value="1" selected>1× Normal</option>
+                        <option value="1.25">1.25×</option>
+                        <option value="1.5">1.5×</option>
+                        <option value="2">2×</option>
+                      </select>
+                    </label>
+                    <div class="viewer-inline-tools">
+                      <button id="viewerRotateButton" class="button secondary small" type="button">Rotate 0°</button>
+                      <label class="viewer-mute-toggle"><input id="viewerEditMute" type="checkbox" /><span>Mute audio</span></label>
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              <footer class="viewer-inspector-foot">
+                <span id="viewerEditStatus" class="viewer-edit-status" aria-live="polite"></span>
+                <div class="viewer-edit-commit">
+                  <button id="viewerReplaceClip" class="button secondary small" type="button">Replace clip</button>
+                  <button id="viewerSaveNewClip" class="button primary small" type="button">Save new clip</button>
+                </div>
+              </footer>
+            </aside>
+          </div>
+
+          <div class="video-studio-timeline">
+            <div class="viewer-timeline-toolbar">
+              <span id="viewerTimelineScale" class="viewer-timeline-scale">Fit · Whole video</span>
+              <span class="viewer-timeline-shortcuts">Space Play · I / O Trim · ← → Step · Ctrl+Wheel Zoom · Drag to scrub</span>
+              <div class="viewer-zoom-controls" aria-label="Timeline zoom">
+                <button id="viewerZoomOut" class="viewer-zoom-btn" type="button" title="Zoom out (-)" aria-label="Zoom out">−</button>
+                <input id="viewerZoomSlider" class="viewer-zoom-slider" type="range" min="0" max="1000" value="0" aria-label="Timeline zoom level" />
+                <button id="viewerZoomIn" class="viewer-zoom-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+                <button id="viewerZoomFit" class="button ghost small" type="button" title="Fit whole video (0)">Fit</button>
+              </div>
+            </div>
+            <div id="viewerTimelineViewport" class="viewer-timeline-viewport">
+              <div id="viewerTimelineTrack" class="viewer-timeline-track">
+                <canvas id="viewerRulerCanvas" class="viewer-ruler-canvas" height="24"></canvas>
+                <div id="viewerFilmstripTrack" class="viewer-filmstrip-track"></div>
+                <div id="viewerTrimRegion" class="viewer-trim-region">
+                  <div id="viewerTrimCurtainLeft" class="viewer-trim-curtain left"></div>
+                  <div id="viewerTrimFill" class="viewer-trim-fill"></div>
+                  <div id="viewerTrimCurtainRight" class="viewer-trim-curtain right"></div>
+                  <button type="button" class="viewer-trim-handle start" data-trim-handle="start" aria-label="Trim start"></button>
+                  <button type="button" class="viewer-trim-handle end" data-trim-handle="end" aria-label="Trim end"></button>
+                </div>
+                <div id="viewerPlayhead" class="viewer-playhead" aria-hidden="true">
+                  <span class="viewer-playhead-cap"></span>
+                  <span class="viewer-playhead-line"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="imageEditorModal" class="image-editor-modal" hidden role="dialog" aria-modal="true" aria-label="Image studio">
+        <div class="img-studio-backdrop">
+          <div id="imgEdStage" class="img-editor-stage">
+            <div id="imgEdCanvasWrap" class="img-editor-canvas-wrap">
+              <canvas id="imgEdCanvas"></canvas>
+              <div id="imgEdCropOverlay" class="img-editor-crop-overlay" hidden>
+                <div id="imgEdCropBox" class="img-editor-crop-box">
+                  <span id="imgEdCropDims" class="viewer-crop-dims"></span>
+                  <span class="viewer-crop-handle nw" data-img-crop-handle="nw"></span>
+                  <span class="viewer-crop-handle n" data-img-crop-handle="n"></span>
+                  <span class="viewer-crop-handle ne" data-img-crop-handle="ne"></span>
+                  <span class="viewer-crop-handle e" data-img-crop-handle="e"></span>
+                  <span class="viewer-crop-handle se" data-img-crop-handle="se"></span>
+                  <span class="viewer-crop-handle s" data-img-crop-handle="s"></span>
+                  <span class="viewer-crop-handle sw" data-img-crop-handle="sw"></span>
+                  <span class="viewer-crop-handle w" data-img-crop-handle="w"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="img-float-top-left">
+            <button id="imgEdClose" class="img-float-icon" type="button" title="Close (Esc)" aria-label="Close image editor">×</button>
+            <div class="img-float-title">
+              <span id="imgEdBadge" class="img-float-badge">Studio</span>
+              <strong id="imgEdTitle">Untitled image</strong>
+              <small id="imgEdDims" class="img-ed-dims">1024 × 1024 px</small>
+            </div>
+            <div id="imgEdBlankWrap" class="img-pop-anchor" hidden>
+              <button id="imgEdCanvasBtn" class="button secondary small" type="button">Canvas ▾</button>
+              <div id="imgEdCanvasPop" class="img-float-pop" hidden>
+                <div class="img-pop-head"><strong>Blank canvas</strong></div>
+                <label class="img-ed-select-field">
+                  <span>Dimensions</span>
+                  <select id="imgEdBlankPreset">
+                    <option value="1024x1024">1024 × 1024 (1:1)</option>
+                    <option value="1280x720">1280 × 720 (16:9)</option>
+                    <option value="720x1280">720 × 1280 (9:16)</option>
+                    <option value="1200x900">1200 × 900 (4:3)</option>
+                    <option value="custom">Custom W×H</option>
+                  </select>
+                </label>
+                <div id="imgEdBlankCustomWrap" class="viewer-custom-res" hidden>
+                  <input id="imgEdBlankWidth" type="number" min="128" max="3840" step="8" value="1024" aria-label="Canvas width" />
+                  <span>×</span>
+                  <input id="imgEdBlankHeight" type="number" min="128" max="3840" step="8" value="1024" aria-label="Canvas height" />
+                  <button id="imgEdBlankResizeApply" type="button" class="button secondary small">Set</button>
+                </div>
+                <div class="img-ed-bg-pills">
+                  <button type="button" class="img-ed-chip active" data-blank-bg="#141418">Dark</button>
+                  <button type="button" class="img-ed-chip" data-blank-bg="#ffffff">White</button>
+                  <button type="button" class="img-ed-chip" data-blank-bg="#e5e7eb">Light</button>
+                  <button type="button" class="img-ed-chip" data-blank-bg="transparent">Clear</button>
+                  <input id="imgEdBlankBgColor" type="color" value="#141418" title="Custom background" aria-label="Custom background color" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="img-float-center-stack">
+            <div class="img-float-tools" role="toolbar" aria-label="Drawing and edit tools">
+              <button type="button" class="img-pill-tool" data-img-tool="select" title="Select & move (V)"><svg viewBox="0 0 24 24"><path d="m5 3 13 9-6 1.2L9 19 5 3Z"/></svg><span>Select</span></button>
+              <button type="button" class="img-pill-tool active" data-img-tool="brush" title="Brush draw (B)"><svg viewBox="0 0 24 24"><path d="m18 3 3 3-9.5 9.5a2.1 2.1 0 0 1-1.2.6l-3.8.5.5-3.8a2.1 2.1 0 0 1 .6-1.2L18 3Z"/><path d="m15 6 3 3"/></svg><span>Brush</span></button>
+              <button type="button" class="img-pill-tool" data-img-tool="marker" title="Highlighter marker (M)"><svg viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg><span>Marker</span></button>
+              <button type="button" class="img-pill-tool" data-img-tool="eraser" title="Erase strokes & shapes (E)"><svg viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg><span>Erase</span></button>
+              <span class="img-pill-sep"></span>
+              <button type="button" class="img-pill-tool" data-img-tool="arrow" title="Arrow callout (A)"><svg viewBox="0 0 24 24"><path d="M5 19 19 5"/><path d="M9 5h10v10"/></svg><span>Arrow</span></button>
+              <button type="button" class="img-pill-tool" data-img-tool="line" title="Line (L)"><svg viewBox="0 0 24 24"><path d="M5 19 19 5"/></svg><span>Line</span></button>
+              <button type="button" class="img-pill-tool" data-img-tool="rect" title="Rectangle (R)"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/></svg><span>Rect</span></button>
+              <button type="button" class="img-pill-tool" data-img-tool="ellipse" title="Circle / Ellipse (O)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg><span>Circle</span></button>
+              <button type="button" class="img-pill-tool" data-img-tool="text" title="Text note (T)"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg><span>Text</span></button>
+              <span class="img-pill-sep"></span>
+              <button type="button" class="img-pill-tool" data-img-tool="crop" title="Crop image (C)"><svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg><span>Crop</span></button>
+            </div>
+
+            <div class="img-float-props" aria-label="Style controls">
+              <div id="imgEdSwatches" class="img-ed-swatches"></div>
+              <label class="img-ed-color-dot" title="Custom color">
+                <input id="imgEdColorPicker" type="color" value="#ff5a5f" aria-label="Custom color" />
+              </label>
+              <span class="img-pill-sep"></span>
+              <label class="img-inline-slider" title="Stroke / Brush width">
+                <span>Size</span>
+                <input id="imgEdSizeRange" type="range" min="1" max="48" value="6" />
+                <strong id="imgEdSizeVal">6px</strong>
+              </label>
+              <label class="img-inline-slider" title="Opacity">
+                <span>Opacity</span>
+                <input id="imgEdOpacityRange" type="range" min="10" max="100" value="100" />
+                <strong id="imgEdOpacityVal">100%</strong>
+              </label>
+              <button id="imgEdFillToggle" type="button" class="img-ed-chip" aria-pressed="false">Fill: Off</button>
+
+              <div id="imgEdTextSection" class="img-inline-group" hidden>
+                <span class="img-pill-sep"></span>
+                <label class="img-inline-slider">
+                  <span>Text</span>
+                  <input id="imgEdFontSize" type="range" min="12" max="96" value="36" />
+                  <strong id="imgEdFontSizeVal">36px</strong>
+                </label>
+                <button id="imgEdBoldBtn" type="button" class="img-ed-chip active">B</button>
+                <button id="imgEdCalloutBtn" type="button" class="img-ed-chip active">Badge</button>
+              </div>
+
+              <div id="imgEdCropSection" class="img-inline-group" hidden>
+                <span class="img-pill-sep"></span>
+                <select id="imgEdCropAspect" aria-label="Crop aspect ratio">
+                  <option value="free">Free</option>
+                  <option value="1:1">1:1</option>
+                  <option value="16:9">16:9</option>
+                  <option value="9:16">9:16</option>
+                  <option value="4:3">4:3</option>
+                  <option value="4:5">4:5</option>
+                  <option value="3:2">3:2</option>
+                </select>
+                <button id="imgEdCropApply" type="button" class="button primary small">Apply crop</button>
+                <button id="imgEdCropCancel" type="button" class="button ghost small">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="img-float-top-right">
+            <button id="imgEdUndo" class="button ghost small" type="button" title="Undo (Ctrl+Z)" disabled>↶</button>
+            <button id="imgEdRedo" class="button ghost small" type="button" title="Redo (Ctrl+Y)" disabled>↷</button>
+            <div class="img-pop-anchor">
+              <button id="imgEdTransformBtn" class="button ghost small" type="button" title="Rotate, flip, or clear">Transform ▾</button>
+              <div id="imgEdTransformPop" class="img-float-pop right" hidden>
+                <div class="img-ed-transform-grid">
+                  <button type="button" class="button secondary small" data-img-transform="rot-ccw">↺ 90° L</button>
+                  <button type="button" class="button secondary small" data-img-transform="rot-cw">↻ 90° R</button>
+                  <button type="button" class="button secondary small" data-img-transform="flip-h">⇄ Flip H</button>
+                  <button type="button" class="button secondary small" data-img-transform="flip-v">⇅ Flip V</button>
+                </div>
+                <button id="imgEdClear" class="button ghost small" type="button" title="Clear drawn elements">Clear drawings</button>
+              </div>
+            </div>
+            <span class="img-pill-sep"></span>
+            <button id="imgEdDownload" class="button ghost small" type="button" title="Download PNG">⤓ PNG</button>
+            <button id="imgEdReplace" class="button secondary small" type="button">Replace</button>
+            <button id="imgEdSaveNew" class="button primary small" type="button">Save as new</button>
+          </div>
+
+          <div id="imgEdStatus" class="img-float-status" aria-live="polite"></div>
+
+          <div class="img-float-zoom">
+            <button id="imgEdZoomOut" class="viewer-zoom-btn" type="button" title="Zoom out (-)" aria-label="Zoom out">−</button>
+            <span id="imgEdZoomLabel" class="img-ed-zoom-label">100%</span>
+            <button id="imgEdZoomIn" class="viewer-zoom-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+            <button id="imgEdZoomFit" class="button ghost small" type="button" title="Fit (0)">Fit</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="canvasTemplatePicker" class="canvas-template-picker" hidden role="dialog" aria-modal="true" aria-label="Add to canvas">
+        <div class="canvas-template-card asset-library-card">
+          <header><div><strong>Library</strong><small>Templates and project media, ready to add</small></div><div class="asset-library-header-actions"><button class="button secondary" type="button" data-action="choose-device-files">+ Import</button><button class="icon-button" data-action="close-template-picker" aria-label="Close library">×</button></div></header>
+          <div class="asset-library-content">
+            <label class="asset-library-search"><span aria-hidden="true">⌕</span><input id="assetLibrarySearch" type="search" placeholder="Search templates and assets" aria-label="Search library" autocomplete="off" /></label>
+            <section class="asset-library-section"><div class="asset-library-section-heading"><strong>Templates</strong><small>Available in every project</small></div><div data-field="template-list" class="canvas-template-list"></div></section>
+            <section class="asset-library-section"><div class="asset-library-section-heading"><strong>Project assets</strong><button id="cleanupAssetsButton" class="text-button" type="button">Free up space</button></div><div data-field="asset-list" class="canvas-template-list"></div></section>
+            <section class="asset-library-section" id="deviceLibrarySection" hidden><div class="asset-library-section-heading"><strong>This device</strong><small>Preview before adding</small></div><div data-field="device-list" class="canvas-template-list"></div></section>
+          </div>
+          <div class="asset-library-footer"><button type="button" class="text-button" data-action="choose-device-folder">Open a folder</button><small>Double-click empty canvas to open this library</small></div>
+          <input id="libraryFolderInput" type="file" accept="image/*,video/*" webkitdirectory multiple hidden />
+        </div>
+      </section>
+    </main>
+
+    <script src="./prefs-sync.js?v=20261208-v61"></script>
+    <script src="./project-data.js?v=20261208-v61"></script>
+    <script src="./app.js?v=20261208-v61" defer></script>
+    <script src="./vendor/fabric.min.js?v=20261208-v61" defer></script>
+    <script src="./image-editor.js?v=20261208-v61" defer></script>
+    <script src="./studio.js?v=20261208-v61" defer></script>
+    <script src="./vendor/xyflow.bundle.js?v=20261208-v61" defer></script>
+    <script src="./gen-params.js?v=20261208-v61" defer></script>
+    <script src="./nodes.js?v=20261208-v61" defer></script>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "note": "Offline fallback list. When a VidLab key is connected, the live VidLab catalog (GET https://vidlab.ai/v1/models) is merged in. 'provider' must match a connection id in hub.py. Users can also type any model ID in the Studio.",
+  "models": [
+    {"id": "vidlab:nano-banana-pro", "label": "Nano Banana Pro", "provider": "vidlab", "kind": "image", "model": "nano-banana-pro", "multiReference": true, "tags": ["Best overall"]},
+    {"id": "vidlab:gpt-image-2", "label": "GPT Image 2", "provider": "vidlab", "kind": "image", "model": "gpt-image-2", "multiReference": true, "tags": ["Text in images"]},
+    {"id": "vidlab:seedream-5.5", "label": "Seedream 5.5", "provider": "vidlab", "kind": "image", "model": "seedream-5.5", "multiReference": true, "tags": ["Photoreal"]},
+    {"id": "vidlab:flux-3", "label": "FLUX 3", "provider": "vidlab", "kind": "image", "model": "flux-3", "multiReference": true, "tags": ["Detail"]},
+    {"id": "vidlab:midjourney-v7", "label": "Midjourney v7", "provider": "vidlab", "kind": "image", "model": "midjourney-v7", "tags": ["Aesthetic"]},
+    {"id": "vidlab:seedance-2.5", "label": "Seedance 2.5", "provider": "vidlab", "kind": "video", "model": "seedance-2.5", "multiReference": true, "tags": ["Best overall"]},
+    {"id": "vidlab:seedance-2.5-flash", "label": "Seedance 2.5 Flash", "provider": "vidlab", "kind": "video", "model": "seedance-2.5-flash", "tags": ["Fast"]},
+    {"id": "vidlab:veo-3.1", "label": "Veo 3.1", "provider": "vidlab", "kind": "video", "model": "veo-3.1", "tags": ["Cinematic"]},
+    {"id": "vidlab:kling-3.0", "label": "Kling 3.0", "provider": "vidlab", "kind": "video", "model": "kling-3.0", "tags": ["Motion"]},
+    {"id": "vidlab:vidlab-video-2", "label": "VidLab Video 2", "provider": "vidlab", "kind": "video", "model": "vidlab-video-2", "tags": ["House model"]},
+
+    {"id": "gemini:gemini-2.5-flash-image", "label": "Gemini Flash Image", "provider": "gemini", "kind": "image", "model": "gemini-2.5-flash-image", "multiReference": true, "tags": ["Gemini key"]},
+    {"id": "gemini:gemini-3-pro-image-preview", "label": "Gemini Pro Image", "provider": "gemini", "kind": "image", "model": "gemini-3-pro-image-preview", "multiReference": true, "tags": ["Gemini key"]},
+
+    {"id": "fal:trellis", "label": "TRELLIS image→3D", "provider": "fal", "kind": "3d", "model": "fal-ai/trellis", "requiresReference": true, "referenceField": "image_url", "tags": ["GLB"]},
+    {"id": "fal:hunyuan3d", "label": "Hunyuan3D image→3D", "provider": "fal", "kind": "3d", "model": "fal-ai/hunyuan3d/v2", "requiresReference": true, "referenceField": "input_image_url", "tags": ["Textured"]},
+    {"id": "replicate:3d", "label": "Any Replicate 3D model", "provider": "replicate", "kind": "3d", "model": "", "requiresReference": true, "referenceField": "image", "needsModelId": true, "tags": ["Your choice"]},
+
+    {"id": "openai:gpt-image", "label": "GPT Image (OpenAI key)", "provider": "openai", "kind": "image", "model": "gpt-image-2.5-sunburst", "legacy": "openai", "multiReference": true, "tags": ["Own key"]},
+    {"id": "recraft:v4", "label": "Recraft v4", "provider": "recraft", "kind": "image", "model": "recraftv4_1", "legacy": "recraft", "multiReference": true, "tags": ["Design"]},
+    {"id": "huggingface:flux", "label": "FLUX (Hugging Face free credits)", "provider": "huggingface", "kind": "image", "model": "", "legacy": "huggingface", "tags": ["Free"]},
+    {"id": "huggingface:wan", "label": "Wan (Hugging Face free credits)", "provider": "huggingface", "kind": "video", "model": "", "legacy": "huggingface", "tags": ["Free"]},
+    {"id": "replicate:image", "label": "Any Replicate image model", "provider": "replicate", "kind": "image", "model": "", "legacy": "replicate", "needsModelId": true, "tags": ["Your choice"]},
+    {"id": "replicate:video", "label": "Any Replicate video model", "provider": "replicate", "kind": "video", "model": "", "legacy": "replicate", "needsModelId": true, "tags": ["Your choice"]}
+  ]
+}

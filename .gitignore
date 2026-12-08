@@ -1,0 +1,36 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tmp-preview/
+.tmp-release-check/
+.run/
+.env
+.env.*
+settings.json
+AI Canvas Projects/
+projects/
+media/
+exports/
+models/
+checkpoints/
+*.ckpt
+*.pth
+*.pt
+*.safetensors
+*.onnx
+*.log
+*.part
+*.partial
+docx_render/
+migration-bundles/
+
+# Local-only tooling and scratch
+.tmp-*
+server-*.log
+*.err.log
+.DS_Store
+Thumbs.db
+*.swp
