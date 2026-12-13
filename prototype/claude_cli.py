@@ -21,6 +21,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,112 @@ MODELS = [
     {"id": "haiku", "name": "Claude Haiku (latest)", "note": "Fastest, lightest on limits"},
 ]
 TIMEOUT_SECONDS = 240
+
+
+class DraftCancelled(RuntimeError):
+    """Raised when the user stops an in-flight prompt writer call."""
+
+
+_DRAFT_LOCK = threading.Lock()
+_ACTIVE_DRAFTS: dict[str, dict[str, Any]] = {}
+
+
+def register_draft(draft_id: str) -> threading.Event:
+    event = threading.Event()
+    with _DRAFT_LOCK:
+        existing = _ACTIVE_DRAFTS.get(draft_id)
+        if existing and existing.get("event") and existing["event"].is_set():
+            event.set()
+        _ACTIVE_DRAFTS[draft_id] = {"event": event, "proc": None}
+    return event
+
+
+def cancel_draft(draft_id: str) -> bool:
+    with _DRAFT_LOCK:
+        entry = _ACTIVE_DRAFTS.get(draft_id)
+        if not entry:
+            # Record an early cancellation in case /cancel arrives just ahead of register_draft.
+            ev = threading.Event()
+            ev.set()
+            _ACTIVE_DRAFTS[draft_id] = {"event": ev, "proc": None}
+            return False
+        entry["event"].set()
+        proc = entry.get("proc")
+    if proc is not None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    return True
+
+
+def release_draft(draft_id: str) -> None:
+    if not draft_id:
+        return
+    with _DRAFT_LOCK:
+        _ACTIVE_DRAFTS.pop(draft_id, None)
+
+
+def run_cancellable(command: list[str], input_text: str | None, cwd: str | Path, timeout: float,
+                    env: dict[str, str] | None, draft_id: str = "") -> subprocess.CompletedProcess[str]:
+    if not draft_id:
+        return subprocess.run(command, input=input_text, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", cwd=str(cwd), timeout=timeout, env=env)
+    with _DRAFT_LOCK:
+        entry = _ACTIVE_DRAFTS.get(draft_id)
+        if not entry:
+            entry = {"event": threading.Event(), "proc": None}
+            _ACTIVE_DRAFTS[draft_id] = entry
+        event: threading.Event = entry["event"]
+    if event.is_set():
+        raise DraftCancelled("Prompt writing stopped.")
+    proc = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", cwd=str(cwd), env=env,
+    )
+    with _DRAFT_LOCK:
+        if draft_id in _ACTIVE_DRAFTS:
+            _ACTIVE_DRAFTS[draft_id]["proc"] = proc
+    result_box: dict[str, Any] = {"stdout": "", "stderr": "", "err": None}
+    done = threading.Event()
+
+    def _communicate() -> None:
+        try:
+            out, err = proc.communicate(input=input_text)
+            result_box["stdout"] = out or ""
+            result_box["stderr"] = err or ""
+        except BaseException as exc:  # noqa: BLE001
+            result_box["err"] = exc
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_communicate, daemon=True)
+    worker.start()
+    deadline = time.monotonic() + float(timeout)
+    while not done.wait(0.08):
+        if event.is_set():
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            done.wait(0.5)
+            raise DraftCancelled("Prompt writing stopped.")
+        if time.monotonic() >= deadline:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            done.wait(0.5)
+            raise subprocess.TimeoutExpired(command, timeout)
+    if event.is_set():
+        raise DraftCancelled("Prompt writing stopped.")
+    if result_box["err"] is not None:
+        raise result_box["err"]
+    return subprocess.CompletedProcess(command, proc.returncode or 0, result_box["stdout"], result_box["stderr"])
 
 
 def candidates() -> list[Path]:
@@ -280,7 +388,8 @@ def workspace() -> Path:
     return base
 
 
-def write_prompt(payload: dict[str, Any], system_instructions: str, schema: dict[str, Any]) -> dict[str, Any]:
+def write_prompt(payload: dict[str, Any], system_instructions: str, schema: dict[str, Any],
+                 draft_id: str = "") -> dict[str, Any]:
     path = find_cli()
     if not path:
         raise RuntimeError("Claude Code isn't installed. See Settings → Use with Claude for the one-time setup.")
@@ -311,8 +420,7 @@ def write_prompt(payload: dict[str, Any], system_instructions: str, schema: dict
         if SESSION_PATTERN.fullmatch(session):
             command += ["--resume", session]  # same conversation as the earlier prompt
         try:
-            completed = subprocess.run(command, input=prompt, capture_output=True, text=True, encoding="utf-8",
-                                       errors="replace", cwd=workspace(), timeout=TIMEOUT_SECONDS, env=child_env())
+            completed = run_cancellable(command, prompt, workspace(), TIMEOUT_SECONDS, child_env(), draft_id=draft_id)
         except subprocess.TimeoutExpired as error:
             raise RuntimeError("Claude took too long to answer. Try again with fewer references.") from error
         except OSError as error:

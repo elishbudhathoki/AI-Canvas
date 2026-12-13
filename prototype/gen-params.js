@@ -14,14 +14,57 @@
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const listOf = (p) => (Array.isArray(p?.values) ? p.values : null);
   const durationLabel = (v) => `${Number.isInteger(v) ? v : Number(v).toFixed(1)}s`;
+  function parseRatio(val) {
+    const m = String(val ?? "").trim().match(/^(\d+(?:\.\d+)?)\s*[:xX×]\s*(\d+(?:\.\d+)?)$/);
+    if (!m) return null;
+    const w = Number(m[1]), h = Number(m[2]);
+    return w > 0 && h > 0 ? [w, h] : null;
+  }
+  function sortAspectValues(values) {
+    const uniq = [...new Set(values.map((v) => String(v ?? "")))];
+    const hasAuto = uniq.includes("");
+    const nonAuto = uniq.filter((v) => v !== "");
+    const portrait = [], landscape = [], square = [], other = [];
+    nonAuto.forEach((v) => {
+      const r = parseRatio(v);
+      if (!r) { other.push(v); return; }
+      const [w, h] = r;
+      if (w < h) portrait.push({ v, ratio: w / h });
+      else if (w > h) landscape.push({ v, ratio: w / h });
+      else square.push(v);
+    });
+    portrait.sort((a, b) => b.ratio - a.ratio);
+    landscape.sort((a, b) => a.ratio - b.ratio);
+    return [...portrait.map((x) => x.v), ...landscape.map((x) => x.v), ...square, ...other, ...(hasAuto ? [""] : [])];
+  }
+  function aspectPreviewMarkup(val) {
+    if (String(val ?? "") === "") {
+      return '<span class="gp-ar-frame"><svg class="gp-ar-auto" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="9" height="13" rx="1.6"/><rect x="6" y="7.5" width="11" height="9" rx="1.6" fill="var(--surface-1, #141414)"/></svg></span>';
+    }
+    const r = parseRatio(val);
+    if (!r) return '<span class="gp-ar-frame"><span class="gp-ar-box" style="width:14px;height:14px"></span></span>';
+    const [w, h] = r;
+    const scale = 18 / Math.max(w, h);
+    const pw = Math.max(7, Math.round(w * scale));
+    const ph = Math.max(7, Math.round(h * scale));
+    return `<span class="gp-ar-frame"><span class="gp-ar-box" style="width:${pw}px;height:${ph}px"></span></span>`;
+  }
 
   // What a model supports. `kind` is "image" | "video". Without a usable schema (Gemini, OpenAI, ComfyUI, MCP, demo
   // catalog) only aspect (+ count for images) is offered. `auto` (no explicit model) also allows References mode.
   function caps(entry, kind = entry?.kind || "image", { auto = false } = {}) {
     const raw = entry && entry.provider !== "comfyui" && entry.params && typeof entry.params === "object" && Object.keys(entry.params).length ? entry.params : null;
-    const c = { kind, entry: entry || null, hasSchema: Boolean(raw), aspect: ASPECTS, resolution: null, duration: null, audio: null, seed: false, negative: false,
-      quality: null, count: kind === "image" ? 4 : 0, imagesMax: kind === "image" ? 16 : auto ? 4 : 1, videos: auto, audios: false,
-      modes: kind === "video" ? ["text", "first", ...(auto ? ["refs"] : [])] : [] };
+    const fallbackImagesMax = Number.isFinite(entry?.maxImages) ? entry.maxImages : (kind === "3d" ? 1 : kind === "image" ? 16 : auto ? 4 : entry?.multiReference ? 16 : 1);
+    const fallbackVideosMax = Number.isFinite(entry?.maxVideos) ? entry.maxVideos : (kind === "video" && (auto || entry?.acceptsVideo) ? 3 : 0);
+    const c = {
+      kind, entry: entry || null, hasSchema: Boolean(raw), aspect: ASPECTS, resolution: null, duration: null, audio: null, seed: false, negative: false,
+      quality: null, count: kind === "image" ? 4 : 0,
+      imagesMax: fallbackImagesMax, videosMax: fallbackVideosMax,
+      videos: fallbackVideosMax > 0, audios: false,
+      requiresImage: Boolean(entry?.requiresReference), requiresVideo: Boolean(entry?.needsVideo),
+      supportsEndImage: Boolean(entry?.supportsEndImage),
+      modes: kind === "video" ? ["text", ...(fallbackImagesMax > 0 ? ["first"] : []), ...(fallbackImagesMax > 1 || auto ? ["refs"] : [])] : [],
+    };
     if (!raw) return c;
     c.aspect = "aspect_ratio" in raw ? (listOf(raw.aspect_ratio) || ASPECTS).filter((v) => v !== "adaptive") : null;
     c.resolution = listOf(raw.resolution);
@@ -39,33 +82,62 @@
     c.quality = listOf(raw.quality);
     if (raw.n) c.count = clamp(Number(raw.n.max) || 4, 1, 4);
     c.imagesMax = raw.images ? Number(raw.images.max) || 16 : raw.image ? 1 : 0;
-    c.videos = Boolean(raw.videos || raw.video);
+    c.videosMax = raw.videos ? Number(raw.videos.max) || 3 : raw.video ? 1 : 0;
+    c.videos = c.videosMax > 0;
     c.audios = Boolean(raw.audios || raw.audio);
+    c.requiresImage = Boolean(raw.image?.required || raw.images?.required || Number(raw.images?.min) > 0);
+    c.requiresVideo = Boolean(raw.video?.required || raw.videos?.required || Number(raw.videos?.min) > 0);
+    c.supportsEndImage = Boolean(raw.end_image);
     if (kind === "video") {
       const modes = ["text"];
       if (c.imagesMax >= 1) modes.push("first");
       if (raw.end_image && c.imagesMax >= 1) modes.push("firstlast");
       const imageMode = listOf(raw.image_mode);
-      if ((imageMode && imageMode.some((v) => String(v).includes("reference"))) || c.videos || c.audios) modes.push("refs");
+      if ((imageMode && imageMode.some((v) => String(v).includes("reference"))) || c.imagesMax > 1 || c.videos || c.audios) modes.push("refs");
       c.modes = modes;
     }
     return c;
   }
   const modes = (entry, kind, opts) => caps(entry, kind, opts).modes;
 
+  function constraintSummary(entry, kind = entry?.kind || "image", opts = {}) {
+    const c = caps(entry, kind, opts);
+    if (kind === "3d") return "1 image → 3D";
+    if (kind === "image") {
+      if (c.imagesMax === 0) return "Text only";
+      if (c.imagesMax === 1) return c.requiresImage ? "Requires 1 ref" : "Up to 1 ref";
+      return `Up to ${c.imagesMax} refs`;
+    }
+    const parts = [];
+    if (c.supportsEndImage) parts.push("Start+End");
+    if (c.imagesMax === 1) parts.push("1 img");
+    else if (c.imagesMax > 1) parts.push(`Up to ${c.imagesMax} imgs`);
+    if (c.videosMax === 1) parts.push("🎞 Video");
+    else if (c.videosMax > 1) parts.push(`🎞 Up to ${c.videosMax} videos`);
+    if (!parts.length) parts.push("Text only");
+    return parts.join(" · ");
+  }
+
   // Descriptor list: [{ id, key, type: "chips"|"segmented"|"slider"|"toggle"|"static"|"stepper"|"seed"|"text", label, values?, min?, max?, step?, default }]
   function controls(entry, kind, opts) {
     const c = caps(entry, kind, opts);
     const d = defaults(entry, kind, opts);
     const out = [];
-    if (c.kind === "video" && c.modes.length > 1) out.push({ id: "mode", key: "mode", type: "segmented", label: "Mode", values: c.modes, labels: MODE_LABEL, default: d.mode });
-    if (c.aspect) out.push({ id: "aspect", key: "aspect_ratio", type: "chips", label: "Aspect", values: ["", ...c.aspect], default: d.aspect });
-    if (c.resolution) out.push({ id: "resolution", key: "resolution", type: "segmented", label: "Resolution", values: c.resolution, default: d.resolution });
+    if (c.kind === "video" && c.modes.length > 1) out.push({ id: "mode", key: "mode", type: c.modes.length > 4 ? "chips" : "segmented", label: "Mode", values: c.modes, labels: MODE_LABEL, default: d.mode });
+    if (c.aspect) out.push({ id: "aspect", key: "aspect_ratio", type: "aspect", label: "Aspect ratio", values: sortAspectValues(["", ...c.aspect]), default: d.aspect });
+    if (c.resolution) {
+      const ratioCount = c.resolution.filter((v) => parseRatio(v) !== null).length;
+      if (ratioCount > 0 && ratioCount * 2 >= c.resolution.length) {
+        out.push({ id: "resolution", key: "resolution", type: "aspect", label: "Resolution", values: sortAspectValues(c.resolution), default: d.resolution });
+      } else {
+        out.push({ id: "resolution", key: "resolution", type: c.resolution.length > 4 ? "chips" : "segmented", label: "Resolution", values: c.resolution, default: d.resolution });
+      }
+    }
     if (c.duration?.values) out.push({ id: "duration", key: "duration", type: "chips", label: "Duration", values: c.duration.values, default: d.duration });
     else if (c.duration) out.push({ id: "duration", key: "duration", type: "slider", label: "Duration", min: c.duration.min, max: c.duration.max, step: c.duration.step, default: d.duration });
     if (c.audio) out.push({ id: "audio", key: "generate_audio", type: c.audio === "forced" ? "static" : "toggle", label: "Sound", default: d.audio });
     if (c.kind === "image" && c.count > 0) out.push({ id: "count", key: "n", type: "stepper", label: "Count", min: 1, max: c.count, default: 1 });
-    if (c.quality) out.push({ id: "quality", key: "quality", type: "segmented", label: "Quality", values: c.quality, default: d.quality });
+    if (c.quality) out.push({ id: "quality", key: "quality", type: c.quality.length > 4 ? "chips" : "segmented", label: "Quality", values: c.quality, default: d.quality });
     if (c.seed) out.push({ id: "seed", key: "seed", type: "seed", label: "Seed", default: "" });
     if (c.negative) out.push({ id: "negative", key: "negative_prompt", type: "text", label: "Avoid", default: "" });
     return out;
@@ -149,9 +221,17 @@
   font: 450 12px/1 var(--font, system-ui); font-variant-numeric: tabular-nums; transition: background .14s ease-out, color .14s ease-out, border-color .14s ease-out; }
 .gp-chip:hover { border-color: var(--line-strong, rgba(255,255,255,.14)); color: var(--ink, #ededed); }
 .gp-chip.on { border-color: var(--fg, #fff); background: var(--fg, #fff); color: var(--on-fg, #0a0a0a); }
-.gp-seg { display: flex; padding: 2px; border: 1px solid var(--line, rgba(255,255,255,.08)); border-radius: var(--radius-m, 10px); background: var(--surface-2, #161616); }
-.gp-seg .gp-chip { flex: 1; min-width: 0; padding: 0 6px; border: 0; }
+.gp-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--line, rgba(255,255,255,.08)); border-radius: var(--radius-m, 10px); background: var(--surface-2, #161616); }
+.gp-seg .gp-chip { flex: 1 0 auto; min-width: 0; padding: 0 8px; border: 0; }
 .gp-seg .gp-chip.on { background: var(--fg, #fff); color: var(--on-fg, #0a0a0a); }
+.gp-ar-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 5px; }
+.gp-ar-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 7px 4px 6px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink-2, #a1a1a1); cursor: pointer; font: 450 11px/1 var(--font, system-ui); font-variant-numeric: tabular-nums; transition: background .14s ease-out, color .14s ease-out, border-color .14s ease-out; }
+.gp-ar-tile:hover { background: var(--surface-2, #1b1b1b); border-color: var(--line, rgba(255,255,255,.1)); color: var(--ink, #ededed); }
+.gp-ar-tile.on { background: var(--surface-3, rgba(255,255,255,.12)); border-color: var(--line-strong, rgba(255,255,255,.24)); color: var(--fg, #fff); font-weight: 600; }
+.gp-ar-frame { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; }
+.gp-ar-box { display: block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; opacity: .78; }
+.gp-ar-tile.on .gp-ar-box { opacity: 1; background: rgba(255,255,255,.14); }
+.gp-ar-tile.on .gp-ar-auto { color: var(--fg, #fff); }
 .gp-slider { display: flex; align-items: center; gap: 12px; }
 .gp-slider input[type=range] { flex: 1; min-width: 0; height: 20px; margin: 0; accent-color: #fff; background: transparent; }
 .gp-slider output { min-width: 34px; color: var(--ink, #ededed); text-align: right; font-variant-numeric: tabular-nums; }
@@ -186,11 +266,13 @@
     const skip = new Set(opts.skip || []);
     const lbl = (c, v) => (c.labels ? c.labels[v] : c.id === "aspect" && v === "" ? "Auto" : c.id === "duration" ? `${v}s` : String(v));
     const chips = (c, cls) => `<div class="${cls}">${c.values.map((v) => `<button type="button" class="gp-chip${String(v) === String(state.values[c.id] ?? "") ? " on" : ""}" data-gp="${c.id}" data-val="${esc(v)}">${esc(lbl(c, v))}</button>`).join("")}</div>`;
+    const aspectTiles = (c) => `<div class="gp-ar-grid">${c.values.map((v) => `<button type="button" class="gp-ar-tile${String(v) === String(state.values[c.id] ?? "") ? " on" : ""}" data-gp="${c.id}" data-val="${esc(v)}">${aspectPreviewMarkup(v)}<span>${esc(lbl(c, v))}</span></button>`).join("")}</div>`;
     function draw() {
       const v = state.values;
       container.innerHTML = `<div class="gp">${controls(state.entry, opts.kind, opts).filter((c) => !skip.has(c.id)).map((c) => {
         let inner = "";
-        if (c.type === "chips") inner = chips(c, "gp-chips");
+        if (c.type === "aspect") inner = aspectTiles(c);
+        else if (c.type === "chips") inner = chips(c, "gp-chips");
         else if (c.type === "segmented") inner = chips(c, "gp-seg");
         else if (c.type === "slider") inner = `<div class="gp-slider"><input type="range" data-gp-input="duration" min="${c.min}" max="${c.max}" step="${c.step}" value="${v.duration}" /><output>${durationLabel(Number(v.duration))}</output></div>`;
         else if (c.type === "toggle") inner = `<button type="button" class="gp-switch${v.audio ? " on" : ""}" data-gp-act="audio" role="switch" aria-checked="${v.audio ? "true" : "false"}"><i></i></button>`;
@@ -235,5 +317,5 @@
     };
   }
 
-  window.GenParams = { ASPECTS, MODE_LABEL, caps, controls, modes, defaults, normalize, toOptions, count, summary, render, durationLabel };
+  window.GenParams = { ASPECTS, MODE_LABEL, caps, controls, modes, defaults, normalize, toOptions, count, summary, constraintSummary, render, durationLabel };
 })();

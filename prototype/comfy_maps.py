@@ -125,6 +125,46 @@ def check_connection(base: str) -> None:
     _request(server_url(base), "/system_stats", timeout=3, limit=128 * 1024)
 
 
+AUX_PREPROCESSOR_PREFIXES = (
+    "DepthAnything",
+    "Metric3D",
+    "Zoe",
+    "DWPreprocessor",
+    "OpenposePreprocessor",
+    "AnylineArt",
+    "LineArt",
+    "Lineart",
+    "TEED",
+    "PiDiNet",
+    "HED",
+    "DSINE",
+    "BAE-NormalMap",
+    "CannyEdge",
+    "Scribble",
+    "FakeScribble",
+    "AnimalPose",
+)
+
+
+def detect_aux_preprocessors(base_url: str) -> list[str]:
+    """Return installed ComfyUI ControlNet Aux preprocessor nodes on a local server (best-effort)."""
+    if not str(base_url or "").strip():
+        return []
+    base = server_url(str(base_url))
+    try:
+        raw = _request(base, "/object_info", timeout=3, limit=16 * 1024 * 1024)
+        catalog = json.loads(raw)
+    except Exception:  # noqa: BLE001 - discovery is best-effort
+        return []
+    if not isinstance(catalog, dict):
+        return []
+    found = [
+        name for name in catalog
+        if isinstance(name, str) and (name in AUX_PREPROCESSOR_PREFIXES or name.startswith(AUX_PREPROCESSOR_PREFIXES))
+    ]
+    return sorted(found)
+
+
 def generate_map(source_bytes: bytes, config: dict[str, Any]) -> dict[str, Any]:
     from PIL import Image, ImageOps
 
@@ -374,6 +414,103 @@ def _cancel_prompt(base: str, prompt_id: str) -> None:
         pass
 
 
+def inject_loras(graph: dict[str, Any], loras: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Chain LoraLoader (or LoraLoaderModelOnly) nodes after the base model loader and rewire downstream edges."""
+    if not loras or not isinstance(loras, list):
+        return graph
+    cleaned: list[tuple[str, float, float]] = []
+    for item in loras[:8]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("lora_name") or "").strip()
+        if not name:
+            continue
+        try:
+            sm = float(item.get("strength", item.get("strength_model", 0.8)))
+        except (TypeError, ValueError):
+            sm = 0.8
+        sm = max(-3.0, min(3.0, sm))
+        try:
+            sc = float(item.get("strengthClip", item.get("strength_clip", sm)))
+        except (TypeError, ValueError):
+            sc = sm
+        sc = max(-3.0, min(3.0, sc))
+        cleaned.append((name, sm, sc))
+    if not cleaned:
+        return graph
+
+    loader_id = ""
+    has_clip = False
+    for preferred in ("CheckpointLoaderSimple", "CheckpointLoader"):
+        for nid, node in graph.items():
+            if isinstance(node, dict) and node.get("class_type") == preferred:
+                loader_id = str(nid)
+                has_clip = True
+                break
+        if loader_id:
+            break
+    if not loader_id:
+        for nid, node in graph.items():
+            if isinstance(node, dict) and node.get("class_type") in {"UNETLoader", "DiffusionModelLoader"}:
+                loader_id = str(nid)
+                has_clip = False
+                break
+    if not loader_id:
+        return graph
+
+    prev_model_ref: list[Any] = [loader_id, 0]
+    prev_clip_ref: list[Any] = [loader_id, 1]
+    injected_ids: set[str] = set()
+    next_idx = 1
+
+    for lora_name, sm, sc in cleaned:
+        while True:
+            new_id = f"ai_lora_{next_idx}"
+            next_idx += 1
+            if new_id not in graph:
+                break
+        if has_clip:
+            graph[new_id] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "lora_name": lora_name,
+                    "strength_model": sm,
+                    "strength_clip": sc,
+                    "model": list(prev_model_ref),
+                    "clip": list(prev_clip_ref),
+                },
+                "_meta": {"title": f"LoRA: {Path(lora_name).stem[:32]}"},
+            }
+            prev_model_ref = [new_id, 0]
+            prev_clip_ref = [new_id, 1]
+        else:
+            graph[new_id] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "lora_name": lora_name,
+                    "strength_model": sm,
+                    "model": list(prev_model_ref),
+                },
+                "_meta": {"title": f"LoRA: {Path(lora_name).stem[:32]}"},
+            }
+            prev_model_ref = [new_id, 0]
+        injected_ids.add(new_id)
+
+    for nid, node in graph.items():
+        if str(nid) in injected_ids or not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key, val in list(inputs.items()):
+            if isinstance(val, list) and len(val) == 2 and str(val[0]) == loader_id:
+                if val[1] == 0:
+                    inputs[key] = list(prev_model_ref)
+                elif has_clip and val[1] == 1:
+                    inputs[key] = list(prev_clip_ref)
+    return graph
+
+
 def run_custom_workflow(
     base_url: str,
     workflow_def: dict[str, Any],
@@ -381,6 +518,7 @@ def run_custom_workflow(
     prompt_text: str = "",
     images: list[bytes] | None = None,
     videos: list[tuple[bytes, str]] | None = None,
+    loras: list[dict[str, Any]] | None = None,
     aspect_ratio: str = "",
     timeout_seconds: float = 600.0,
     cancel: threading.Event | None = None,
@@ -395,6 +533,8 @@ def run_custom_workflow(
     bindings = workflow_def.get("bindings") or {}
     if not workflow:
         raise ValueError("Workflow graph is empty.")
+    if loras:
+        inject_loras(workflow, loras)
 
     # 1. Inject bound reference images
     for index, node_id in enumerate(bindings.get("imageNodeIds") or []):

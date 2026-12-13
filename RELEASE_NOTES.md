@@ -1,3 +1,18 @@
+# AI Canvas v1.1.0
+
+**What's new in v1.1.0**
+
+- **First-run setup checklist & onboarding guide.** Automatically checks FFmpeg, yt-dlp, optional reference-map models, and prompt writer / generator readiness, with clear install prompts instead of broken runs.
+- **SOTA reference map registry with GPU/CPU quality tiers.** Automatically selects the best updated map models for Depth, Pose, Outline, Soft edge, Normal, and Scribble.
+- **Local ComfyUI LoRA support & universal MCP / API setup.** Attach local LoRAs to workflows and connect any unlisted API or MCP server by pasting its URL, stdio command, or `mcpServers` JSON snippet.
+- **Live schema-driven catalogs, pricing & reference limits.** Fetches available models, credits/prices, and per-model reference constraints dynamically across VidLab, MCP servers, and API providers.
+- **Redesigned model picker & visual aspect-ratio grid.** Browse models grouped by brand family with logos and live pricing, and pick aspect ratios or dimensions from proportional frame previews in Settings and the Node inspector.
+- **Unlocked MCP upscalers & image/video tools.** Use prompt-less MCP tools like Crisp Upscale, Creative Upscale, Remove Background (preserving alpha transparency), and Vectorize Image (SVG output) from the picker or 1-click **Tools** in the canvas selection bar.
+- **Better prompt writing & node pipelines.** Stop in-flight prompt generation anytime, keep your chosen prompt writer, require explicit model selection before generating, auto-build Canvas-to-Node pipelines, and wire multiple selected nodes at once.
+- **In-app GitHub updater.** Check for new releases and apply updates directly from inside the app.
+
+---
+
 # AI Canvas v1.0.0
 
 **Your whole AI image and video workflow in one window.** Grab video references from 1,000+ sites, pull exact frames, write prompts with the AI you already pay for, generate on any model or your own GPU, and keep every result. No more juggling a video downloader, a frame grabber, a chat window, five provider dashboards and a folder of loose files.

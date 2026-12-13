@@ -50,7 +50,8 @@
     skills: [], skillFolders: [], customSkillFolders: [], skillFilter: "all", skillContents: new Map(), activeSkill: null, skillDirty: false,
     pinnedSkills: store.get("aiCanvasPinnedSkills", []), chatSkills: [], slashIndex: 0, slashMatches: [],
     manualRefs: [], chatManualRefs: [], excludedRefKeys: new Set(), lastSelectionSig: "",
-    chatNodeExcluded: new Set(), refEnter: { dock: new Set(), chat: new Set() } };
+    chatNodeExcluded: new Set(), refEnter: { dock: new Set(), chat: new Set() },
+    comfyLoras: [], selectedComfyLoras: store.get("aiCanvasComfyLoras", []), updateInfo: null };
 
   // ------------------------------------------------------------------ errors & toasts
   function humanError(message) {
@@ -89,26 +90,35 @@
           actions.append(button);
         });
         item.querySelector(".toast-close").addEventListener("click", () => handle.close());
-        const timeout = next.timeout ?? (tone === "busy" ? 0 : tone === "error" ? 9000 : 4500);
+        const timeout = next.timeout ?? (tone === "busy" ? 0 : tone === "error" ? 5500 : (next.action || next.actions?.length) ? 4500 : 2500);
         if (timeout) {
-          const bar = document.createElement("div");
-          bar.className = "toast-timer";
-          bar.style.animationDuration = `${timeout}ms`;
-          item.append(bar);
           timer = setTimeout(() => handle.close(), timeout);
-          item.onmouseenter = () => { clearTimeout(timer); bar.style.animationPlayState = "paused"; };
-          item.onmouseleave = () => { bar.style.animationPlayState = "running"; timer = setTimeout(() => handle.close(), 2000); };
+          item.onmouseenter = () => clearTimeout(timer);
+          item.onmouseleave = () => { timer = setTimeout(() => handle.close(), 1800); };
         }
         return handle;
       },
-      close() { clearTimeout(timer); item.classList.add("leaving"); setTimeout(() => item.remove(), 260); if (opts.onClose) { const fn = opts.onClose; opts.onClose = null; fn(); } },
+      close() { clearTimeout(timer); item.classList.add("leaving"); setTimeout(() => item.remove(), 180); if (opts.onClose) { const fn = opts.onClose; opts.onClose = null; fn(); } },
     };
     handle.update({ ...opts, title });
-    while (host.children.length > 4) host.lastElementChild.remove();
+    while (host.children.length > 2) host.lastElementChild.remove();
     return handle;
   }
 
   // ------------------------------------------------------------------ hub / connections
+  async function refreshHubCatalog() {
+    try {
+      const response = await fetch("/api/hub/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (!response.ok) throw new Error("Refresh failed");
+      ui.hub = await response.json();
+      if (typeof liveModelsLoaded !== "undefined") liveModelsLoaded.clear();
+      if (A?.els?.providerInput?.value) refreshWriterModels(A.els.providerInput.value, true);
+      renderHub();
+      return ui.hub;
+    } catch {
+      return loadHub();
+    }
+  }
   async function loadHub() {
     try {
       const response = await fetch("/api/hub", { cache: "no-store" });
@@ -121,13 +131,15 @@
     return ui.hub;
   }
   const configuredIds = () => new Set((ui.hub?.connections || []).filter((c) => c.configured).map((c) => c.id));
-  const isAvailable = (entry) => entry?.provider === "comfyui"
+  const isAvailable = (entry) => (entry?.provider === "comfyui" || entry?.source === "custom_api")
     ? true
     : Boolean(entry?.available) || ui.hub?.mockMode || configuredIds().has(entry?.provider);
   const connectionName = (id) => id === "comfyui"
     ? "Local · ComfyUI Workflows"
-    : ui.hub?.connections.find((c) => c.id === id)?.name
-      || (ui.hub?.mcpServers || []).find((server) => server.id === id)?.name || id;
+    : id === "custom_api"
+      ? "Custom APIs"
+      : ui.hub?.connections.find((c) => c.id === id)?.name
+        || (ui.hub?.mcpServers || []).find((server) => server.id === id)?.name || id;
 
   function renderHub() {
     const hub = ui.hub;
@@ -151,7 +163,6 @@
     renderConnections();
     renderModelButton();
     renderClaude();
-    autoPickDraftProvider();
   }
 
   function capBadges(caps) {
@@ -196,6 +207,37 @@
     personal.append(claudeRow);
     connections.filter((c) => c.tier === "personal").forEach((c) => personal.append(connectionRow(c)));
     connections.filter((c) => c.tier === "addon").forEach((c) => addons.append(connectionRow(c)));
+    renderCustomApis();
+  }
+  function renderCustomApis() {
+    const list = $("#customApiList");
+    if (!list) return;
+    const apis = ui.hub?.customApis || [];
+    if (!apis.length) {
+      list.innerHTML = "";
+      return;
+    }
+    const roleLabel = { writer: "Prompt writer", image: "Image API", video: "Video API" };
+    list.innerHTML = apis.map((api) => `
+      <div class="connection-row connected">
+        <div class="connection-main">
+          <div class="connection-title"><strong>${esc(api.name)}</strong><span class="cap-badge">${esc(roleLabel[api.kind] || api.kind)}</span>${api.loopback ? '<span class="cap-badge">Local</span>' : ""}</div>
+          <small>${esc(api.apiBase)}${api.model ? ` · model: ${esc(api.model)}` : ""}</small>
+        </div>
+        <div class="connection-side">
+          <span class="connection-state">● Ready</span>
+          <button type="button" class="text-button" data-remove-custom-api="${esc(api.id)}">Remove</button>
+        </div>
+      </div>`).join("");
+    list.querySelectorAll("[data-remove-custom-api]").forEach((btn) => btn.addEventListener("click", async () => {
+      const id = btn.dataset.removeCustomApi;
+      const res = await fetch(`/api/custom-apis/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (res.ok) {
+        await loadHub();
+        await A?.checkProviderHealth?.();
+        toast("Custom API removed", { timeout: 1800 });
+      }
+    }));
   }
   async function saveKey(connectionId, apiKey, statusTarget) {
     const say = (text, tone = "") => { if (statusTarget) { statusTarget.textContent = text; statusTarget.dataset.tone = tone; } };
@@ -208,7 +250,6 @@
       const name = connectionName(connectionId);
       say(`${name} connected${result.validated ? " and verified" : ""}.`, "ok");
       toast(`${name} connected`, { tone: "success", body: result.validated ? "Key verified and stored securely on this device." : "Key stored securely on this device." });
-      ui.draftAutoSwitched = false;
       await loadHub();
       await A?.checkProviderHealth();
       liveModelsLoaded.delete(connectionId);
@@ -220,18 +261,6 @@
     }
   }
   const detectKey = (key) => KEY_PREFIXES.find(([, prefix]) => key.startsWith(prefix))?.[0] || null;
-  function autoPickDraftProvider() {
-    if (!A || ui.draftAutoSwitched || !ui.hub) return;
-    const configured = configuredIds();
-    const select = A.els.providerInput;
-    const textCapable = (ui.hub.connections || []).filter((c) => c.caps.includes("text") && configured.has(c.id)).map((c) => c.id);
-    if (!textCapable.length || configured.has(select.value)) return;
-    const pick = textCapable.includes("vidlab") ? "vidlab" : textCapable[0];
-    if (![...select.options].some((option) => option.value === pick)) return;
-    ui.draftAutoSwitched = true;
-    select.value = pick;
-    select.dispatchEvent(new Event("change"));
-  }
 
   // ------------------------------------------------------------------ settings & sheets
   function openSettings(section = "overview") {
@@ -242,13 +271,14 @@
     setTimeout(() => (section === "connections" ? $("#quickKeyInput") : $("#settingsSheet .sheet-close"))?.focus(), 30);
   }
   function showSettingsSection(section) {
-    if (section === "overview") { renderOverview(); loadComfy().then(renderOverview); loadLocalApps().then(renderOverview); }
+    if (section === "overview") { renderOverview(); loadComfy().then(renderOverview); loadLocalApps().then(renderOverview); checkAppUpdates(false); }
     if (section === "mcp") renderMcp();
     if (section === "storage") loadStorage();
     if (section === "claude") loadClaudeCli();
     if (section === "writer") refreshWriterModels(A.els.providerInput.value, true);
     if (section === "skills") loadSkills().then(renderSkillFolderSettings);
     if (section === "comfy") loadComfy();
+    if (section === "maps") loadSystemDependencies().then(renderMapModelsSettings);
     $$("#settingsSheet [data-section]").forEach((button) => button.classList.toggle("active", button.dataset.section === section));
     $$("#settingsSheet [data-panel]").forEach((panel) => { panel.hidden = panel.dataset.panel !== section; });
   }
@@ -264,8 +294,8 @@
     const kindTile = (kind) => {
       const entries = catalogFor(kind).filter(isAvailable);
       const chosen = defaultModel(kind);
-      const entry = chosen === "auto" ? autoEntry(kind, false) : catalogFor(kind).find((item) => item.id === chosen);
-      return { ok: entries.length > 0, value: entry ? `${chosen === "auto" ? "Auto · " : ""}${entry.label}` : "Nothing connected",
+      const entry = chosen && chosen !== "auto" ? catalogFor(kind).find((item) => item.id === chosen) : null;
+      return { ok: Boolean(entry), value: entry ? entry.label : (entries.length ? "Not selected" : "Nothing connected"),
         sub: entries.length ? `${entries.length} model${entries.length === 1 ? "" : "s"} ready` : "Add a key, an AI service or ComfyUI" };
     };
     const comfy = ui.comfy || {};
@@ -298,12 +328,201 @@
     $$("#settingsSheet [data-nav-dot]").forEach((dot) => { dot.hidden = !attention[dot.dataset.navDot]; });
   }
 
-  const SHEETS = ["#settingsSheet", "#shortcutSheet", "#modelViewerSheet", "#commandPalette", "#folderPickerSheet"];
+  const SHEETS = ["#settingsSheet", "#shortcutSheet", "#modelViewerSheet", "#commandPalette", "#folderPickerSheet", "#setupChecklistModal", "#onboardingModal"];
   function closeSheets() {
-    SHEETS.forEach((id) => { $(id).hidden = true; });
+    SHEETS.forEach((id) => { const el = $(id); if (el) el.hidden = true; });
     $("#modelViewerStage").innerHTML = "";
   }
-  const anySheetOpen = () => SHEETS.some((id) => !$(id).hidden);
+  const anySheetOpen = () => SHEETS.some((id) => { const el = $(id); return Boolean(el && !el.hidden); });
+
+  // ------------------------------------------------------------------ Setup checklist, dependencies, onboarding & Map models
+  let sysDeps = null;
+  const installingTargets = new Set();
+
+  async function loadSystemDependencies() {
+    try {
+      const res = await fetch("/api/system/dependencies", { cache: "no-store" });
+      if (!res.ok) return null;
+      sysDeps = await res.json();
+      if ($("#setupChecklistModal") && !$("#setupChecklistModal").hidden) renderSetupChecklist();
+      if ($("#settingsSheet") && !$("#settingsSheet").hidden) renderMapModelsSettings();
+      const missingReq = (sysDeps.readiness?.missingRequired || []).length > 0;
+      const mapsDot = $('#settingsSheet [data-nav-dot="maps"]');
+      if (mapsDot) mapsDot.hidden = Boolean(sysDeps.mapModels?.learnedInstalled);
+      if (missingReq && $("#hubPillText") && !$("#hubPillText").dataset.warned) {
+        $("#hubPillText").dataset.warned = "1";
+      }
+      return sysDeps;
+    } catch {
+      return null;
+    }
+  }
+
+  async function installDependency(target, logEl = $("#setupInstallLog")) {
+    if (!target || installingTargets.has(target)) return false;
+    installingTargets.add(target);
+    if ($("#setupChecklistModal") && !$("#setupChecklistModal").hidden) renderSetupChecklist();
+    if (logEl) { logEl.hidden = false; logEl.textContent = `Starting installation for ${target}…`; }
+    const busy = toast(`Installing ${target}…`, { tone: "busy", body: "Downloading into local environment…" });
+    try {
+      const startRes = await fetch("/api/system/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target }),
+      });
+      const startData = await startRes.json().catch(() => ({}));
+      if (!startRes.ok || !startData.job?.id) throw new Error(startData.error || "Could not start installer.");
+      const jobId = startData.job.id;
+      while (true) {
+        await new Promise((r) => setTimeout(r, 850));
+        const pollRes = await fetch(`/api/system/install/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        const pollData = await pollRes.json().catch(() => ({}));
+        const job = pollData.job || {};
+        if (logEl && (job.output || job.error)) logEl.textContent = job.error || job.output;
+        if (job.state === "ready") {
+          busy?.close?.();
+          toast(`${job.name || target} installed`, { tone: "success", timeout: 2600 });
+          installingTargets.delete(target);
+          await loadSystemDependencies();
+          return true;
+        }
+        if (job.state === "error") throw new Error(job.error || `Failed to install ${target}.`);
+      }
+    } catch (error) {
+      busy?.close?.();
+      installingTargets.delete(target);
+      toast(`Could not install ${target}`, { tone: "error", body: humanError(error.message) });
+      if ($("#setupChecklistModal") && !$("#setupChecklistModal").hidden) renderSetupChecklist();
+      return false;
+    }
+  }
+
+  function renderSetupChecklist() {
+    const svcHost = $("#setupServicesList");
+    const aiHost = $("#setupAiReadinessList");
+    const installAllBtn = $("#setupInstallAllBtn");
+    if (!svcHost || !aiHost || !sysDeps) return;
+
+    const services = sysDeps.services || [];
+    const missingReq = services.filter((s) => s.required && !s.installed);
+    if (installAllBtn) {
+      installAllBtn.hidden = missingReq.length === 0;
+      installAllBtn.disabled = installingTargets.size > 0;
+      installAllBtn.textContent = installingTargets.has("core") ? "Installing…" : `Install all required (${missingReq.length})`;
+    }
+
+    svcHost.innerHTML = services.map((s) => {
+      const busy = installingTargets.has(s.installTarget);
+      const badge = s.installed
+        ? '<span class="badge-ready">Installed ✓</span>'
+        : `<span class="badge-warn">${s.required ? "Required" : "Optional"}</span>`;
+      const action = s.installed
+        ? ""
+        : `<button type="button" class="button ${s.required ? "primary" : "secondary"} small" data-install-svc="${esc(s.installTarget)}" ${busy ? "disabled" : ""}>${busy ? "Installing…" : "Install"}</button>`;
+      return `<div class="connection-row ${s.installed ? "configured" : ""}">
+        <div class="connection-copy"><strong>${esc(s.name)}</strong><small>${esc(s.desc)} · ${esc(s.detail)}</small></div>
+        <div class="connection-side">${badge}${action}</div>
+      </div>`;
+    }).join("");
+
+    svcHost.querySelectorAll("[data-install-svc]").forEach((btn) => btn.addEventListener("click", () => {
+      installDependency(btn.dataset.installSvc, $("#setupInstallLog"));
+    }));
+
+    const r = sysDeps.readiness || {};
+    aiHost.innerHTML = `
+      <div class="connection-row ${r.hasPromptWriter ? "configured" : ""}">
+        <div class="connection-copy"><strong>Prompt Writer</strong><small>${r.hasPromptWriter ? "Ready — drafts structured prompts from your notes & skills." : "Connect your existing Claude Code, Codex, Gemini CLI, or paste an API key."}</small></div>
+        <div class="connection-side">
+          ${r.hasPromptWriter ? '<span class="badge-ready">Ready ✓</span>' : '<span class="badge-warn">Setup needed</span>'}
+          <button type="button" class="button secondary small" data-setup-go="claude">Local AI Apps</button>
+          <button type="button" class="button primary small" data-setup-go="connections">API Keys</button>
+        </div>
+      </div>
+      <div class="connection-row ${r.hasImageGenerator ? "configured" : ""}">
+        <div class="connection-copy"><strong>Image Generator</strong><small>${r.hasImageGenerator ? "Ready — cloud API, MCP generator, or local ComfyUI is connected." : "Add any Image API key (Fal, Replicate, Gemini, etc.), connect an MCP server, or link local ComfyUI."}</small></div>
+        <div class="connection-side">
+          ${r.hasImageGenerator ? '<span class="badge-ready">Ready ✓</span>' : '<span class="badge-warn">Setup needed</span>'}
+          <button type="button" class="button secondary small" data-setup-go="comfy">ComfyUI GPU</button>
+          <button type="button" class="button primary small" data-setup-go="connections">API Keys / MCP</button>
+        </div>
+      </div>`;
+    aiHost.querySelectorAll("[data-setup-go]").forEach((btn) => btn.addEventListener("click", () => {
+      closeSheets();
+      openSettings(btn.dataset.setupGo);
+    }));
+  }
+
+  function openSetupChecklist() {
+    closePopover();
+    const modal = $("#setupChecklistModal");
+    if (!modal) return;
+    modal.hidden = false;
+    loadSystemDependencies().then(renderSetupChecklist);
+  }
+
+  function openOnboarding() {
+    closePopover();
+    const modal = $("#onboardingModal");
+    if (!modal) return;
+    modal.hidden = false;
+  }
+
+  function closeOnboarding() {
+    const modal = $("#onboardingModal");
+    if (modal) modal.hidden = true;
+    store.set("aiCanvasOnboarded", true);
+  }
+
+  function promptInstallService(serviceId, message = "") {
+    const labelMap = { ffmpeg: "FFmpeg", "yt-dlp": "yt-dlp (Link Downloader)", core: "Core Media Packages", maps: "Learned Map Models" };
+    const title = labelMap[serviceId] || serviceId;
+    toast(`${title} is not installed`, {
+      tone: "error",
+      timeout: 9000,
+      body: message || `Install ${title} to enable this feature.`,
+      action: {
+        label: "Install now",
+        run: () => {
+          openSetupChecklist();
+          installDependency(serviceId, $("#setupInstallLog"));
+        },
+      },
+    });
+  }
+
+  function renderMapModelsSettings() {
+    const m = sysDeps?.mapModels;
+    const listHost = $("#mapModelsList");
+    if (!m || !listHost) return;
+    const dot = $("#mapModelsDot");
+    const title = $("#mapModelsTitle");
+    const sub = $("#mapModelsSub");
+    const installBtn = $("#installMapsBtn");
+    const tierSelect = $("#mapsTierSelect");
+
+    if (dot) dot.classList.toggle("ok", Boolean(m.learnedInstalled));
+    if (title) title.textContent = m.learnedInstalled ? `Learned maps ready · ${String(m.device || "cpu").toUpperCase()}` : "Using built-in Canny only";
+    if (sub) sub.textContent = `Active tier: ${m.effectiveTier === "gpu" ? "Studio GPU (SOTA)" : "Fast CPU"} · Registry v${m.version || "2026"}`;
+    if (installBtn) {
+      installBtn.hidden = Boolean(m.learnedInstalled);
+      installBtn.disabled = installingTargets.has("maps");
+      installBtn.textContent = installingTargets.has("maps") ? "Installing…" : "Install Learned Maps";
+    }
+    if (tierSelect && m.configuredTier) tierSelect.value = m.configuredTier;
+
+    const entries = Object.values(m.maps || {});
+    listHost.innerHTML = entries.map((item) => {
+      const aux = (item.comfyAuxInstalled || []).length
+        ? `<span class="badge-ready">Comfy Aux: ${esc(item.comfyAuxInstalled[0])}</span>`
+        : "";
+      const cached = item.cached ? '<span class="badge-ready">Cached</span>' : '<span class="badge-warn">On first use</span>';
+      return `<div class="connection-row ${item.cached ? "configured" : ""}">
+        <div class="connection-copy"><strong>${esc(item.label)}</strong><small>${esc(item.activeLabel)} · <code>${esc(item.repo)}</code></small></div>
+        <div class="connection-side">${aux}${cached}</div>
+      </div>`;
+    }).join("");
+  }
   function renderClaude() {
     loadClaudeCli();
     const mcp = ui.hub?.mcp;
@@ -319,16 +538,31 @@
   // ------------------------------------------------------------------ catalog & model
   const comfyCatalog = () => (ui.comfy?.workflows || [])
     .filter((w) => w.kind === "image" || w.kind === "video")
-    .map((w) => ({
-      id: `comfy:${w.id}`,
-      workflowId: w.id,
-      kind: w.kind,
-      provider: "comfyui",
-      label: w.name,
-      available: true,
-      acceptsVideo: Boolean(w.bindings?.videoNodeId),
-      tags: ["Local ComfyUI"],
-    }));
+    .map((w) => {
+      const bindings = w.bindings || {};
+      const maxImages = (bindings.imageNodeIds || []).length;
+      const hasVideo = Boolean(bindings.videoNodeId);
+      const params = { prompt: { required: true } };
+      if (maxImages > 1) params.images = { max: maxImages };
+      else if (maxImages === 1) params.image = { max: 1, required: Boolean(w.needsImage) };
+      if (hasVideo) params.video = { max: 1 };
+      if (bindings.sizeNodeId) params.aspect_ratio = { options: ["1:1", "16:9", "9:16", "4:3", "3:4"] };
+      return {
+        id: `comfy:${w.id}`,
+        workflowId: w.id,
+        kind: w.kind,
+        provider: "comfyui",
+        label: w.name,
+        available: true,
+        requiresReference: Boolean(w.needsImage),
+        maxImages,
+        maxVideos: hasVideo ? 1 : 0,
+        multiReference: maxImages > 1,
+        acceptsVideo: hasVideo,
+        params,
+        tags: ["Local ComfyUI"],
+      };
+    });
   const catalogFor = (kind) => [
     ...comfyCatalog().filter((entry) => entry.kind === kind),
     ...(ui.hub?.catalog || []).filter((entry) => entry.kind === kind && entry.provider !== "comfy"),
@@ -343,24 +577,41 @@
   }
   function selectedEntry() {
     const value = $("#modelSelect").value;
-    return value === "auto" ? null : catalogFor(ui.kind).find((entry) => entry.id === value) || null;
+    return !value || value === "auto" ? null : catalogFor(ui.kind).find((entry) => entry.id === value) || null;
   }
   function renderModelButton() {
     const select = $("#modelSelect");
     const saved = currentModel(ui.kind);
-    select.innerHTML = `<option value="auto">Auto</option>${catalogFor(ui.kind).map((e) => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join("")}`;
-    select.value = [...select.options].some((o) => o.value === saved) ? saved : "auto";
+    select.innerHTML = `<option value="">Select model</option>${catalogFor(ui.kind).map((e) => `<option value="${esc(e.id)}">${esc(prettyModelName(e))}</option>`).join("")}`;
+    select.value = saved && saved !== "auto" && [...select.options].some((o) => o.value === saved) ? saved : "";
     const entry = selectedEntry();
     const input = $("#modelIdInput");
     input.hidden = !entry?.needsModelId;
     input.value = store.get(`aiCanvasModelId:${entry?.id}`, "");
     input.placeholder = entry?.provider === "replicate" ? "owner/model" : "model id";
+    refreshLoraButton();
     updateComposer();
+  }
+  const favModels = () => new Set(Array.isArray(store.get("aiCanvasFavModels", [])) ? store.get("aiCanvasFavModels", []) : []);
+  function toggleFavModel(id) {
+    const next = favModels();
+    if (next.has(id)) next.delete(id); else next.add(id);
+    store.set("aiCanvasFavModels", [...next]);
+  }
+  const recentModels = (kind) => {
+    const raw = store.get(`aiCanvasRecentModels:${kind}`, []);
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+  };
+  function recordRecentModel(kind, id) {
+    if (!id || id === "auto") return;
+    const prev = recentModels(kind).filter((x) => x !== id);
+    store.set(`aiCanvasRecentModels:${kind}`, [id, ...prev].slice(0, 6));
   }
   function setModel(value, { remember = true } = {}) {
     $("#modelSelect").value = value;
     ui.sessionModel = { ...(ui.sessionModel || {}), [ui.kind]: value };
     if (remember) store.set(`aiCanvasModel:${ui.kind}`, value);
+    recordRecentModel(ui.kind, value);
     renderModelButton();
     if (selectedEntry()?.needsModelId) $("#modelIdInput").focus();
   }
@@ -368,7 +619,9 @@
   // ------------------------------------------------------------------ popovers
   let popoverAnchor = null;
   function closePopover() {
-    $("#popover").hidden = true;
+    const pop = $("#popover");
+    pop.hidden = true;
+    pop.classList.remove("is-model-picker");
     popoverAnchor?.setAttribute("aria-expanded", "false");
     popoverAnchor = null;
   }
@@ -394,71 +647,358 @@
     }
     onOpen?.(pop);
   }
-  function modelItem(entry, { selected, locked, auto } = {}) {
-    const color = auto ? "var(--brand)" : PROVIDER_COLORS[entry.provider] || "var(--surface-3)";
-    const letter = auto ? "✦" : esc((entry.label || "?").trim()[0]);
-    const sub = auto ? (entry ? `Picks ${esc(entry.label)} right now` : "Connect a service to enable") : `${esc(entry.source === "mcp" ? `${entry.group} · MCP${entry.tool ? ` · ${entry.tool}` : ""}` : connectionName(entry.provider))}${locked ? " · add key" : ""}`;
-    const tag = auto ? "Smart" : entry.acceptsVideo && ui.kind === "video" ? "🎞 video in" : entry.tags?.[0] || "";
-    return `<button type="button" class="pop-item${selected ? " selected" : ""}${locked ? " locked" : ""}" data-model="${auto ? "auto" : esc(entry.id)}" data-search="${esc(`${entry?.label || "auto"} ${entry?.provider || ""} ${(entry?.tags || []).join(" ")}`.toLowerCase())}">
-      <span class="pop-item-avatar" style="background:${color}">${letter}</span>
-      <span class="pop-item-main"><strong>${auto ? "Auto" : esc(entry.label)}</strong><small>${sub}</small></span>${tag ? `<span class="pop-tag">${esc(tag)}${locked ? " 🔒" : ""}</span>` : ""}</button>`;
+  function prettyModelName(entry) {
+    if (!entry) return "";
+    const raw = String(entry.label || entry.model || entry.id || "").trim();
+    if (!raw) return "";
+    if (raw.includes(" ") && /[A-Z]/.test(raw) && !raw.includes("_")) return raw;
+    const s = raw
+      .replace(/^(black-forest-labs|bytedance|ideogram-ai|kuaishou|alibaba|google|openai)[/_-]/i, "")
+      .replace(/_with_(?=\d+k\b)/gi, "_")
+      .replace(/[_-](image|video|raster)$/i, "")
+      .replace(/(\d+)p(\d+)/gi, "$1.$2")
+      .replace(/([a-z])v(\d)/gi, "$1 v$2")
+      .replace(/\bv(\d+)_(\d+)(?=_|$)/gi, "v$1.$2")
+      .replace(/flux(\d)/gi, "flux $1")
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const upper = new Set(["ai", "hd", "sd", "sdxl", "3d", "2k", "4k", "8k", "gpt", "flux", "ltx"]);
+    return s.split(" ").map((w) => {
+      const low = w.toLowerCase();
+      if (upper.has(low)) return low.toUpperCase();
+      if (/^v\d/.test(low)) return `v${low.slice(1)}`;
+      if (/^\d/.test(low)) return low.toUpperCase();
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    }).join(" ");
   }
+
+  const BRAND_SVGS = {
+    google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4c-.2 1.2-.9 2.3-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3Z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.5l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6C4.7 19.7 8.1 22 12 22Z"/><path fill="#FBBC05" d="M6.4 13.9c-.2-.6-.3-1.2-.3-1.9s.1-1.3.3-1.9V7.5H3.1C2.4 8.9 2 10.4 2 12s.4 3.1 1.1 4.5l3.3-2.6Z"/><path fill="#EA4335" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9C17 3 14.7 2 12 2 8.1 2 4.7 4.3 3.1 7.5l3.3 2.6C7.2 7.8 9.4 6 12 6Z"/></svg>',
+    flux: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.5 19 12 4l9.5 15H18L12 9.4 6 19H2.5Zm6 0L12 13.2 15.5 19h-7Zm9.8-5.5 1.8-1.2 1.4 2.2-1.8 1.2-1.4-2.2Z"/></svg>',
+    seedream: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="2.8" height="8" rx="1.2" fill="#3b82f6"/><rect x="8.6" y="7" width="2.8" height="11" rx="1.2" fill="#2563eb"/><rect x="13.2" y="11" width="2.8" height="7" rx="1.2" fill="#06b6d4"/><rect x="17.8" y="5" width="2.8" height="13" rx="1.2" fill="#38bdf8"/></svg>',
+    recraft: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.5 4.5h6.8a4.8 4.8 0 0 1 2.2 9.1L18.8 19.5h-3.7l-2.8-5.3H9.8v5.3H6.5V4.5Zm3.3 2.8v4.3h3.3a2.15 2.15 0 0 0 0-4.3H9.8Z"/></svg>',
+    ideogram: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7.5 6h9v2.6h-3.1v6.8h3.1V18h-9v-2.6h3.1V8.6H7.5V6Z"/></svg>',
+    openai: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.51 2.9A5.98 5.98 0 0 0 13.26 24a6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.75-7.07ZM13.26 22.43a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5ZM3.6 18.3a4.47 4.47 0 0 1-.54-3.01l.14.08 4.78 2.76a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06L9.74 19.95a4.5 4.5 0 0 1-6.14-1.65ZM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9Zm16.6 3.85L13.1 8.36l2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.67a.79.79 0 0 0-.4-.67Zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66ZM8.31 12.86 6.29 11.7a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.39.68l-.01 6.72Zm1.1-2.37 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5v-3Z"/></svg>',
+    kling: '<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="8.2" ry="4.6" fill="none" stroke="currentColor" stroke-width="1.9" transform="rotate(-28 12 12)"/><ellipse cx="12" cy="12" rx="8.2" ry="4.6" fill="none" stroke="currentColor" stroke-width="1.9" transform="rotate(28 12 12)"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>',
+    midjourney: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M3.5 16.5h17M6 16.5c1.2-5 4.2-8.8 6-11 2.2 3.8 4.5 7.4 5.5 11M5 19.2c4 1 10 1 14 0"/></svg>',
+    grok: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M16.2 6.8A6.8 6.8 0 1 0 18.6 14M6.2 17.8 18.8 5.2"/><path fill="currentColor" d="M18.6 4.4a1.2 1.2 0 1 1-1.7 1.7 1.2 1.2 0 0 1 1.7-1.7Z"/></svg>',
+    qwen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" d="M12 3.5 19.4 7.8v8.4L12 20.5l-7.4-4.3V7.8L12 3.5Z"/><path fill="none" stroke="#a78bfa" stroke-width="1.6" stroke-linejoin="round" d="M12 7.2 16 9.6v4.8L12 16.8 8 14.4V9.6L12 7.2Z"/></svg>',
+    pixverse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#a855f7" d="M6.5 4.5h6.2a4.6 4.6 0 0 1 0 9.2H10v5.8H6.5V4.5Z"/><path fill="#ec4899" d="M10 13.7h4.2l3.8 5.8h-4.1L10 13.7Z"/></svg>',
+    wan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#f97316" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M3.5 8.5c2 0 2.6 7 4.4 7s2.3-6 4.1-6 2.3 6 4.1 6 2.4-7 4.4-7"/></svg>',
+    minimax: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#ec4899" stroke-width="2" stroke-linecap="round" d="M4 12v3m4-7v10m4-12v14m4-11v9m4-5v3"/></svg>',
+    luma: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#0284c7" d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path fill="#38bdf8" d="M12 3v18l8-4.5v-9L12 3Z"/><path fill="#bae6fd" d="M12 3 4 7.5 12 12l8-4.5L12 3Z"/></svg>',
+    runway: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 15.5V8.5h4a2.2 2.2 0 0 1 0 4.4H9m3.2 0 3.3 2.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    ltx: '<svg viewBox="0 0 24 24" aria-hidden="true"><text x="12" y="15.5" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="900" font-family="system-ui,sans-serif" letter-spacing="-0.4">LTX</text></svg>',
+    comfyui: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="8" r="2.3" fill="currentColor"/><circle cx="7" cy="16" r="2.3" fill="currentColor"/><circle cx="17" cy="12" r="2.5" fill="currentColor"/><path d="M9.3 8h3c1.5 0 2 4 2.4 4M9.3 16h3c1.5 0 2-4 2.4-4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>',
+  };
+
+  function modelFamilyInfo(entry) {
+    if (!entry) return { id: "other", name: "Other", icon: "◇", tint: "" };
+    if (entry.provider === "comfyui" || entry.source === "comfy") return { id: "comfyui", name: "ComfyUI", icon: BRAND_SVGS.comfyui, tint: "" };
+    if (entry.provider === "custom_api" || entry.source === "custom_api") return { id: "custom_api", name: "Custom API", icon: "⚡", tint: "" };
+    const blob = `${entry.model || ""} ${entry.label || ""} ${(entry.tags || []).join(" ")}`.toLowerCase();
+    const families = [
+      [/gemini|imagen|\bveo\b|nano.?banana|google/, "google", "Google"],
+      [/\bflux/, "flux", "Flux"],
+      [/seedream|seedance|bytedance/, "seedream", entry.kind === "video" ? "Seedance" : "Seedream"],
+      [/ideogram/, "ideogram", "Ideogram"],
+      [/recraft/, "recraft", "Recraft"],
+      [/openai|gpt-image|gpt_image|dall-e|\bsora\b/, "openai", "OpenAI"],
+      [/kling/, "kling", "Kling"],
+      [/midjourney|\bmj\b/, "midjourney", "Midjourney"],
+      [/grok|xai/, "grok", "Grok Imagine"],
+      [/qwen/, "qwen", "Qwen"],
+      [/\bwan\b|wan_|alibaba/, "wan", "Alibaba"],
+      [/minimax|hailuo/, "minimax", "MiniMax"],
+      [/luma|\bray\b/, "luma", "Ray"],
+      [/runway|gen-?[34]/, "runway", "Runway"],
+      [/pixverse/, "pixverse", "Pixverse"],
+      [/\bltx/, "ltx", "LTX"],
+    ];
+    for (const [re, id, name] of families) {
+      if (re.test(blob)) {
+        return { id, name, icon: BRAND_SVGS[id] || name[0].toUpperCase(), tint: "" };
+      }
+    }
+    const groupBlob = `${entry.group || ""} ${connectionName(entry.provider) || ""}`.toLowerCase();
+    for (const [re, id, name] of families) {
+      if (re.test(groupBlob)) {
+        return { id, name, icon: BRAND_SVGS[id] || name[0].toUpperCase(), tint: "" };
+      }
+    }
+    const fallbackName = entry.tags?.[0] || connectionName(entry.provider) || "Models";
+    return {
+      id: `prov:${entry.provider}`,
+      name: fallbackName,
+      icon: BRAND_SVGS[entry.provider] || (fallbackName.trim()[0] || "M").toUpperCase(),
+      tint: "",
+    };
+  }
+
+  function modelLogoMarkup(entry) {
+    const thumb = entry?.thumbnail || entry?.logoUrl || entry?.iconUrl || "";
+    if (typeof thumb === "string" && (/^https?:\/\//i.test(thumb) || thumb.startsWith("/"))) {
+      return `<img class="mp-icon-img" src="${esc(thumb)}" alt="" loading="lazy" />`;
+    }
+    return modelFamilyInfo(entry).icon;
+  }
+
+  function modelMetaLine(entry, { showSource = false } = {}) {
+    if (!entry) return "";
+    const parts = [];
+    const price = pickerPriceInfo(entry);
+    if (price.text) parts.push(`✦ ${price.text}`);
+    const limits = window.GenParams?.caps ? window.GenParams.caps(entry, entry.kind || ui.kind, { auto: false }) : null;
+    const maxImgs = limits ? limits.imagesMax : Number(entry.maxImages ?? 0);
+    if ((entry.kind || ui.kind) === "video" && entry.acceptsVideo) parts.push("Video in");
+    if (maxImgs > 1) parts.push(`${maxImgs} refs`);
+    else if (maxImgs === 1 && (entry.requiresReference || entry.promptOptional)) parts.push("1 ref");
+    else if (maxImgs === 0 && entry.source !== "mcp" && !entry.promptOptional && (entry.kind || ui.kind) === "image") parts.push("Text only");
+    if (entry.source === "mcp" && entry.tool) {
+      const t = String(entry.tool).toLowerCase();
+      if (/upscal/.test(t)) parts.push("Upscale");
+      else if (/remove.*(background|bg)|bg.*remov/.test(t)) parts.push("Remove BG");
+      else if (/vectoriz/.test(t)) parts.push("Vectorize");
+      else if (/edit|inpaint|erase/.test(t)) parts.push("Edit");
+      else if (/background/.test(t)) parts.push("Background");
+      else if (/enhance|restore|clarity/.test(t)) parts.push("Enhance");
+    }
+    if (showSource) parts.push(entry.source === "mcp" ? (entry.group || connectionName(entry.provider)) : connectionName(entry.provider));
+    return parts.join(" · ");
+  }
+
   function openModelPicker() {
     const current = $("#modelSelect").value;
     const entries = catalogFor(ui.kind);
     const ready = entries.filter(isAvailable);
     const locked = entries.filter((e) => !isAvailable(e));
-    const auto = autoEntry(ui.kind, referencePlan().items.length > 0);
-    // Only what you can use right now; grouped by service, with one-tap filters.
-    const sources = [...new Map(ready.map((e) => [e.provider, connectionName(e.provider)])).entries()];
-    let source = store.get(`aiCanvasModelSource:${ui.kind}`, "all");
-    if (source !== "all" && !sources.some(([id]) => id === source)) source = "all";
-    const groups = sources.map(([id, name]) => `<div class="pop-group" data-group="${esc(id)}">${esc(name)}</div>${ready.filter((e) => e.provider === id)
-      .map((e) => modelItem(e, { selected: current === e.id }).replace('class="pop-item', `data-source="${esc(id)}" class="pop-item`)).join("")}`).join("");
-    const html = `<div class="pop-head"><strong>${KIND_TITLE[ui.kind]} models</strong><small>${ready.length} ready to use${locked.length ? ` · ${locked.length} more after you connect a service` : ""}</small></div>
-      <input class="pop-search" type="search" placeholder="Search ${ready.length} models…" aria-label="Search models" />
-      ${sources.length > 1 ? `<div class="pop-chips"><button type="button" data-source-chip="all" class="${source === "all" ? "on" : ""}">All</button>${sources.map(([id, name]) =>
-        `<button type="button" data-source-chip="${esc(id)}" class="${source === id ? "on" : ""}">${esc(name)}</button>`).join("")}</div>` : ""}
-      <div class="pop-scroll">${modelItem(auto, { auto: true, selected: current === "auto" })}${groups ||
-        `<p class="pop-empty">Nothing connected for ${KIND_LABEL[ui.kind]} yet. Add an API key, a local app or an MCP connection.</p>`}</div>
-      <div class="pop-foot"><button type="button" data-make-default>Make current my default</button><button type="button" data-open-settings>Connections →</button></div>`;
-    openPopover($("#modelButton"), html, { width: 420, onOpen(pop) {
-      const search = pop.querySelector(".pop-search");
+    const favs = favModels();
+
+    const readyProviders = [...new Map(ready.map((e) => [
+      e.provider,
+      e.provider === "comfyui" ? "ComfyUI" : e.source === "mcp" ? (e.group || connectionName(e.provider)) : connectionName(e.provider),
+    ])).entries()];
+    let sourceFilter = store.get(`aiCanvasModelSource:${ui.kind}`, "all");
+    if (sourceFilter !== "all" && !readyProviders.some(([id]) => id === sourceFilter)) sourceFilter = "all";
+
+    const buildFamilies = (list) => {
+      const map = new Map();
+      list.forEach((entry) => {
+        const fam = modelFamilyInfo(entry);
+        if (!map.has(fam.id)) map.set(fam.id, { ...fam, items: [] });
+        map.get(fam.id).items.push(entry);
+      });
+      return [...map.values()].sort((a, b) => {
+        const aHas = a.items.some((e) => e.id === current) ? 0 : 1;
+        const bHas = b.items.some((e) => e.id === current) ? 0 : 1;
+        if (aHas !== bHas) return aHas - bHas;
+        return b.items.length - a.items.length || a.name.localeCompare(b.name);
+      });
+    };
+
+    const renderModelRow = (entry, { showSource = false, lockRow = false } = {}) => {
+      const name = prettyModelName(entry);
+      const meta = lockRow ? `Add ${connectionName(entry.provider)} key` : modelMetaLine(entry, { showSource });
+      const selected = current === entry.id;
+      const pinned = favs.has(entry.id);
+      const logo = modelLogoMarkup(entry);
+      const tip = entry.description || pickerPriceInfo(entry).title || name;
+      return `<div class="mp-model-row${selected ? " selected" : ""}${lockRow ? " locked" : ""}" data-row-id="${esc(entry.id)}">
+        <button type="button" class="mp-model-btn" data-model="${esc(entry.id)}" title="${esc(tip)}">
+          <span class="mp-icon">${logo}</span>
+          <span class="mp-model-text">
+            <strong>${esc(name)}</strong>
+            ${meta ? `<small class="mp-meta">${esc(meta)}</small>` : ""}
+          </span>
+          ${selected ? '<span class="mp-check" aria-hidden="true">✓</span>' : ""}
+        </button>
+        ${lockRow ? '<span class="mp-lock" aria-hidden="true">🔒</span>' : `<button type="button" class="mp-pin${pinned ? " pinned" : ""}" data-pin-model="${esc(entry.id)}" title="${pinned ? "Unpin" : "Pin"}" aria-label="${pinned ? "Unpin" : "Pin"}">${pinned ? "★" : "☆"}</button>`}
+      </div>`;
+    };
+
+    const quickEntries = [
+      ...ready.filter((e) => favs.has(e.id)),
+      ...recentModels(ui.kind).map((id) => ready.find((e) => e.id === id)).filter((e) => e && !favs.has(e.id)),
+    ].slice(0, 3);
+
+    const sourceTabsHtml = readyProviders.length > 1
+      ? `<div class="mp-sources">${[`<button type="button" class="${sourceFilter === "all" ? "on" : ""}" data-source-tab="all">All</button>`,
+          ...readyProviders.map(([id, name]) => `<button type="button" class="${sourceFilter === id ? "on" : ""}" data-source-tab="${esc(id)}">${esc(name)}</button>`)].join("")}</div>`
+      : "";
+
+    const html = `<div class="mp-shell">
+      <div class="mp-card">
+        <div class="mp-search-wrap">
+          <svg class="mp-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input class="mp-search" type="search" placeholder="Search ${KIND_LABEL[ui.kind]} models…" aria-label="Search models" />
+          <button type="button" class="mp-refresh" data-refresh-models title="Refresh live models">↻</button>
+        </div>
+        ${sourceTabsHtml}
+        <div class="mp-list" id="mpList"></div>
+        <div class="mp-foot">
+          <button type="button" data-make-default>Set default</button>
+          ${locked.length ? `<button type="button" data-toggle-locked>🔒 ${locked.length} locked</button>` : ""}
+          <button type="button" data-open-settings>Connections →</button>
+        </div>
+      </div>
+      <div class="mp-flyout" id="mpFlyout" hidden></div>
+    </div>`;
+
+    openPopover($("#modelButton"), html, { width: 304, onOpen(p) {
+      p.classList.add("is-model-picker");
+      const search = p.querySelector(".mp-search");
+      const listEl = p.querySelector("#mpList");
+      const flyout = p.querySelector("#mpFlyout");
+      const card = p.querySelector(".mp-card");
+      let activeFamilyId = null;
+      let showingLocked = false;
       search.focus();
-      const apply = () => {
-        const q = search.value.trim().toLowerCase();
-        pop.querySelectorAll(".pop-item[data-source]").forEach((item) => {
-          item.hidden = (source !== "all" && item.dataset.source !== source) || (q && !item.dataset.search.includes(q));
-        });
-        pop.querySelectorAll(".pop-group[data-group]").forEach((group) => {
-          group.hidden = Boolean(q) || (source !== "all" && group.dataset.group !== source);
-        });
-        pop.querySelectorAll("[data-source-chip]").forEach((chip) => chip.classList.toggle("on", chip.dataset.sourceChip === source));
+
+      const bindModelClicks = (scope) => {
+        scope.querySelectorAll("[data-pin-model]").forEach((btn) => btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          toggleFavModel(btn.dataset.pinModel);
+          closePopover();
+          openModelPicker();
+        }));
+        scope.querySelectorAll("[data-model]").forEach((btn) => btn.addEventListener("click", () => {
+          const id = btn.dataset.model;
+          const entry = entries.find((e) => e.id === id);
+          closePopover();
+          if (entry && !isAvailable(entry)) {
+            toast(`${prettyModelName(entry)} needs a ${connectionName(entry.provider)} key`, { action: { label: "Add key", run: () => openSettings("connections") } });
+            return;
+          }
+          setModel(id);
+        }));
       };
-      pop.querySelectorAll("[data-source-chip]").forEach((chip) => chip.addEventListener("click", () => {
-        source = chip.dataset.sourceChip;
-        store.set(`aiCanvasModelSource:${ui.kind}`, source);
-        apply();
-      }));
-      search.addEventListener("input", apply);
-      apply();
-      pop.querySelectorAll("[data-model]").forEach((item) => item.addEventListener("click", () => {
-        const id = item.dataset.model;
-        const entry = catalogFor(ui.kind).find((e) => e.id === id);
-        closePopover();
-        if (entry && !isAvailable(entry)) {
-          toast(`${entry.label} needs a ${connectionName(entry.provider)} key`, { body: "Add it once and every model on that service unlocks.", action: { label: "Add key", run: () => openSettings("connections") } });
+
+      const positionFlyout = (rowEl) => {
+        if (!flyout || flyout.hidden || !card) return;
+        const cardRect = card.getBoundingClientRect();
+        const flipLeft = cardRect.right + 12 + 316 > window.innerWidth - 12 && cardRect.left - 12 - 316 >= 12;
+        flyout.classList.toggle("flip-left", flipLeft);
+        if (!rowEl || window.innerWidth <= 660) {
+          flyout.style.top = "";
           return;
         }
-        setModel(id);
+        const rowRect = rowEl.getBoundingClientRect();
+        const desiredTop = Math.max(0, rowRect.top - cardRect.top);
+        const maxTop = Math.max(0, cardRect.height - Math.min(flyout.offsetHeight || 260, cardRect.height));
+        flyout.style.top = `${Math.min(desiredTop, maxTop)}px`;
+      };
+
+      const showFamilyFlyout = (fam, rowEl) => {
+        if (!fam || !fam.items.length) { flyout.hidden = true; activeFamilyId = null; return; }
+        activeFamilyId = fam.id;
+        listEl.querySelectorAll(".mp-family-row").forEach((r) => r.classList.toggle("active", r.dataset.family === fam.id));
+        const multiSource = new Set(fam.items.map((e) => e.provider)).size > 1;
+        flyout.innerHTML = `<div class="mp-flyout-scroll">${fam.items.map((e) => renderModelRow(e, { showSource: multiSource })).join("")}</div>`;
+        flyout.hidden = false;
+        bindModelClicks(flyout);
+        requestAnimationFrame(() => positionFlyout(rowEl));
+      };
+
+      const renderList = () => {
+        const q = search.value.trim().toLowerCase();
+        const scopedReady = sourceFilter === "all" ? ready : ready.filter((e) => e.provider === sourceFilter);
+        if (q) {
+          flyout.hidden = true;
+          activeFamilyId = null;
+          const allMatches = [...scopedReady, ...locked].filter((e) => {
+            const hay = `${prettyModelName(e)} ${e.label} ${e.model} ${e.provider} ${e.group || ""} ${e.tool || ""} ${(e.tags || []).join(" ")}`.toLowerCase();
+            return hay.includes(q);
+          });
+          listEl.innerHTML = allMatches.length
+            ? allMatches.slice(0, 40).map((e) => renderModelRow(e, { showSource: true, lockRow: !isAvailable(e) })).join("")
+            : `<p class="mp-empty">No models match “${esc(search.value.trim())}”.</p>`;
+          bindModelClicks(listEl);
+          return;
+        }
+
+        if (showingLocked) {
+          flyout.hidden = true;
+          activeFamilyId = null;
+          listEl.innerHTML = `<div class="mp-sec">Locked · connect key to unlock</div>${locked.map((e) => renderModelRow(e, { showSource: true, lockRow: true })).join("")}`;
+          bindModelClicks(listEl);
+          return;
+        }
+
+        const families = buildFamilies(scopedReady);
+        if (!families.length) {
+          flyout.hidden = true;
+          listEl.innerHTML = `<p class="mp-empty">No ${KIND_LABEL[ui.kind]} models connected yet.</p>`;
+          return;
+        }
+
+        const quickHtml = quickEntries.length && sourceFilter === "all"
+          ? `<div class="mp-sec">Quick pick</div>${quickEntries.map((e) => renderModelRow(e)).join("")}`
+          : "";
+        const famHtml = families.map((fam) => {
+          const single = fam.items.length === 1;
+          const hasSel = fam.items.some((e) => e.id === current);
+          if (single) {
+            return renderModelRow(fam.items[0]);
+          }
+          return `<button type="button" class="mp-family-row${activeFamilyId === fam.id || hasSel ? " active" : ""}" data-family="${esc(fam.id)}">
+            <span class="mp-icon">${fam.icon}</span>
+            <span class="mp-family-name">${esc(fam.name)}</span>
+            <span class="mp-family-right"><span class="mp-family-count">${fam.items.length}</span><span class="mp-chev" aria-hidden="true">›</span></span>
+          </button>`;
+        }).join("");
+
+        listEl.innerHTML = `${quickHtml}<div class="mp-sec">All ${KIND_LABEL[ui.kind]} models</div>${famHtml}`;
+        bindModelClicks(listEl);
+
+        const famById = new Map(families.map((f) => [f.id, f]));
+        listEl.querySelectorAll(".mp-family-row").forEach((row) => {
+          const fam = famById.get(row.dataset.family);
+          row.addEventListener("mouseenter", () => showFamilyFlyout(fam, row));
+          row.addEventListener("click", () => {
+            if (activeFamilyId === fam.id && !flyout.hidden) { flyout.hidden = true; activeFamilyId = null; row.classList.remove("active"); }
+            else showFamilyFlyout(fam, row);
+          });
+        });
+
+        const selectedFam = families.find((f) => f.items.length > 1 && f.items.some((e) => e.id === current));
+        if (selectedFam) {
+          const row = listEl.querySelector(`.mp-family-row[data-family="${CSS.escape(selectedFam.id)}"]`);
+          showFamilyFlyout(selectedFam, row);
+        } else {
+          flyout.hidden = true;
+        }
+      };
+
+      p.querySelectorAll("[data-source-tab]").forEach((tab) => tab.addEventListener("click", () => {
+        showingLocked = false;
+        sourceFilter = tab.dataset.sourceTab;
+        store.set(`aiCanvasModelSource:${ui.kind}`, sourceFilter);
+        p.querySelectorAll("[data-source-tab]").forEach((t) => t.classList.toggle("on", t.dataset.sourceTab === sourceFilter));
+        renderList();
       }));
-      pop.querySelector("[data-open-settings]").addEventListener("click", () => openSettings("connections"));
-      pop.querySelector("[data-make-default]").addEventListener("click", () => {
+      p.querySelector("[data-toggle-locked]")?.addEventListener("click", (ev) => {
+        showingLocked = !showingLocked;
+        ev.currentTarget.classList.toggle("on", showingLocked);
+        renderList();
+      });
+      search.addEventListener("input", renderList);
+      p.querySelector("[data-refresh-models]")?.addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true; btn.classList.add("spinning");
+        await refreshHubCatalog();
+        closePopover();
+        openModelPicker();
+        toast("Models refreshed", { tone: "success", timeout: 1800 });
+      });
+      p.querySelector("[data-open-settings]").addEventListener("click", () => openSettings("connections"));
+      p.querySelector("[data-make-default]").addEventListener("click", () => {
         closePopover();
         setModel($("#modelSelect").value, { remember: true });
         renderDefaults();
-        toast(`Default ${KIND_LABEL[ui.kind]} model saved`, { tone: "success", timeout: 2200 });
+        toast(`Default ${KIND_LABEL[ui.kind]} model saved`, { tone: "success", timeout: 2000 });
       });
+      renderList();
     } });
   }
   // ------------------------------------------------------------------ generation settings (shared GenParams)
@@ -480,9 +1020,9 @@
     if (!GP || kind === "3d") return null;
     const chosen = "chosen" in over ? over.chosen : kind === ui.kind ? selectedEntry() : null;
     const images = imageSourceCount(sources);
-    const entry = chosen || over.entry || autoEntry(kind, images > 0);
-    const opts = { auto: !chosen };
-    const key = `aiCanvasGen:${chosen ? chosen.id : `auto:${kind}`}`;
+    const entry = chosen || over.entry || null;
+    const opts = { auto: false };
+    const key = `aiCanvasGen:${entry ? entry.id : `none:${kind}`}`;
     let saved = store.get(key, null);
     if (!saved || typeof saved !== "object") saved = { aspect: kind === "image" ? store.get("aiCanvasAspect", "") : undefined, count: kind === "image" ? ui.count : 1 };
     const caps = GP.caps(entry, kind, opts);
@@ -503,8 +1043,8 @@
   function openAspectPicker() {
     const ctx = genCtx();
     if (!ctx) return;
-    const html = `<div class="pop-head"><strong>Settings</strong><small>${esc(ctx.chosen ? ctx.chosen.label : ctx.entry ? `Auto · ${ctx.entry.label}` : "Auto")}</small></div><div class="gen-pop"></div>`;
-    openPopover($("#aspectButton"), html, { width: 340, onOpen(pop) {
+    const html = `<div class="pop-head"><strong>Settings</strong><small>${esc(ctx.chosen ? (prettyModelName(ctx.chosen) || ctx.chosen.label) : "No model selected")}</small></div><div class="gen-pop"></div>`;
+    openPopover($("#aspectButton"), html, { width: 372, onOpen(pop) {
       const box = pop.querySelector(".gen-pop");
       const handle = window.GenParams.render(box, ctx.entry, ctx.values, (values, key) => {
         Object.assign(ctx.values, values);
@@ -1007,11 +1547,46 @@
       }));
     } });
   }
+  function modelRefLimits(entry = null, kind = ui.kind) {
+    const resolved = entry || selectedEntry() || null;
+    if (window.GenParams?.caps) {
+      const caps = window.GenParams.caps(resolved, kind, { auto: false });
+      return {
+        entry: resolved,
+        imagesMax: Math.max(0, Number(caps.imagesMax ?? (kind === "3d" ? 1 : 16))),
+        videosMax: Math.max(0, Number(caps.videosMax ?? 0)),
+        requiresImage: Boolean(caps.requiresImage),
+        requiresVideo: Boolean(caps.requiresVideo),
+        summary: resolved && window.GenParams.constraintSummary ? window.GenParams.constraintSummary(resolved, kind, { auto: false }) : "",
+      };
+    }
+    return { entry: resolved, imagesMax: kind === "3d" ? 1 : 16, videosMax: kind === "video" ? 3 : 0, requiresImage: false, requiresVideo: false, summary: "" };
+  }
   let refsSignature = null;
   function renderDockRefs(sources) {
+    const limits = modelRefLimits(null, ui.kind);
     const gctx = ui.kind === "video" ? genCtx(sources) : null;
     const roles = gctx && gctx.caps.modes.length > 1 ? frameRoles(sources, gctx.values.mode) : new Map();
-    const signature = sources.map((s) => `${s.refName}:${s.key}:${cropThumbCache.has(s.annotation ? cropKey(s.asset, s.annotation) : "") ? "c" : "r"}:${roles.get(s) || ""}`).join(",");
+    if (ui.kind === "video") {
+      let vidSeen = 0;
+      sources.forEach((source) => {
+        if (source.isVideo) {
+          vidSeen += 1;
+          if (limits.videosMax === 0 || vidSeen > limits.videosMax) roles.set(source, "Unused");
+        }
+      });
+    } else {
+      let imgSeen = 0;
+      sources.forEach((source) => {
+        if (source.isVideo) {
+          roles.set(source, "Unused");
+        } else {
+          imgSeen += 1;
+          if (imgSeen > limits.imagesMax) roles.set(source, "Unused");
+        }
+      });
+    }
+    const signature = `${limits.imagesMax}:${limits.videosMax}:` + sources.map((s) => `${s.refName}:${s.key}:${cropThumbCache.has(s.annotation ? cropKey(s.asset, s.annotation) : "") ? "c" : "r"}:${roles.get(s) || ""}`).join(",");
     if (signature === refsSignature) return;
     // a new set of references starts in the natural order (Start, then End)
     const refKeys = sources.map((s) => s.key).join(",");
@@ -1023,7 +1598,7 @@
       const chip = buildRefChip(source, { bucket: "dock", index, variant: "square" });
       const role = roles.get(source);
       if (role) {
-        const swappable = gctx.values.mode === "firstlast" && (role === "Start" || role === "End");
+        const swappable = gctx?.values?.mode === "firstlast" && (role === "Start" || role === "End");
         const tag = document.createElement(swappable ? "button" : "span");
         tag.className = `dock-ref-role role-${role.toLowerCase()}`;
         tag.textContent = role;
@@ -1031,7 +1606,12 @@
           tag.type = "button";
           tag.title = `${role} frame. Click to swap Start and End`;
           tag.addEventListener("click", (event) => { event.stopPropagation(); ui.frameSwap = !ui.frameSwap; refsSignature = null; updateComposer(); });
-        } else tag.title = role === "Unused" ? "Not sent in this mode" : role === "Start" ? "Start frame" : "Reference";
+        } else {
+          const mLabel = limits.entry?.label || "This model";
+          tag.title = role === "Unused"
+            ? (source.isVideo ? `Not sent · ${mLabel} doesn't accept video input` : limits.imagesMax === 0 ? `Not sent · ${mLabel} is text-only` : `Not sent · ${mLabel} accepts up to ${limits.imagesMax} reference${limits.imagesMax === 1 ? "" : "s"}`)
+            : role === "Start" ? "Start frame" : "Reference";
+        }
         chip.append(tag);
       }
       host.append(chip);
@@ -1079,11 +1659,10 @@
     }
     const placeholder = parent ? "What should change? e.g. make it night, closer, softer light…" : { image: "Describe the image you want to create…", video: "Describe the shot: subject, motion, camera…", "3d": "Select an image on the canvas, then generate a 3D model…" }[ui.kind];
     if (A.els.objectiveInput.placeholder !== placeholder) A.els.objectiveInput.placeholder = placeholder;
-    const chosen = selectedEntry();
-    const entry = chosen || autoEntry(ui.kind, count > 0);
-    $("#modelButtonLabel").textContent = chosen ? chosen.label : entry ? `Auto · ${entry.label}` : "Auto";
-    $("#modelAvatar").textContent = chosen ? (chosen.label[0] || "?") : "✦";
-    $("#modelAvatar").style.background = chosen ? PROVIDER_COLORS[chosen.provider] || "" : "";
+    const entry = selectedEntry();
+    $("#modelButtonLabel").textContent = entry ? prettyModelName(entry) : "Select model";
+    $("#modelAvatar").innerHTML = entry ? modelLogoMarkup(entry) : "◇";
+    $("#modelAvatar").style.background = entry ? "rgba(255,255,255,.08)" : "";
     const draft = (A.state.aiDraft?.finalPrompt || "").trim();
     $("#dockAiPrompt").hidden = true; // the bar itself shows the prompt now
     $("#dockAiPromptText").textContent = draft.replace(/\s+/g, " ");
@@ -1104,8 +1683,11 @@
     }
     const hint = [];
     if (count) hint.push(`${count} reference${count === 1 ? "" : "s"} from ${plan.source === "selection" ? "your selection" : plan.source === "focus" ? "focus" : plan.source === "attached" ? "attached items" : "marked regions"}`);
+    const activeLimits = modelRefLimits(entry, ui.kind);
+    if (entry && activeLimits.summary) hint.push(activeLimits.summary);
     if (ui.kind === "3d" && !count) hint.push("Select an image to turn into 3D");
-    else if (!entry && !ui.hub?.mockMode) hint.push("Add a key in Settings to create");
+    else if (!entry && !ui.hub?.mockMode) hint.push(catalogFor(ui.kind).some(isAvailable) ? "Select a model before generating" : "Add a key in Settings to create");
+    else if (!entry) hint.push("Select a model before generating");
     else if (ui.boxAI && A.els.objectiveInput.value.trim()) {
       const idOf = (x) => `${x.asset?.id}:${x.annotation?.id || ""}`;
       const changed = ui.boxAI.text === A.els.objectiveInput.value.trim() && ui.boxAI.sources
@@ -1125,7 +1707,7 @@
   function autoGrow() {
     const input = A.els.objectiveInput;
     input.style.height = "auto";
-    input.style.height = `${Math.min(180, input.scrollHeight)}px`;
+    input.style.height = `${Math.min(132, input.scrollHeight)}px`;
   }
   function openDrawer(tab = "chat") {
     if (A.els.shell.classList.contains("panel-collapsed")) A.togglePanel(false);
@@ -1158,7 +1740,7 @@
   const sourcesKey = (sources, kind = ui.kind) => `${kind}|${sources.map((source) => source.key).join("|")}`;
 
   function videoImageLimit() {
-    const entry = selectedEntry() || autoEntry("video", true);
+    const entry = selectedEntry();
     if (!entry) return 16;
     if (entry.multiReference || entry.provider === "vidlab") return 16;
     return 1;
@@ -1172,7 +1754,7 @@
   }
 
   // Resolve the ordered list of references the generator and export package receive (@image1, ..., @video1).
-  function referenceSources({ items, parent, kind }) {
+  function referenceSources({ items, parent, kind, enforceModelLimits = false, entry = null }) {
     const sources = [];
     if (parent?.kind === "image" && (parent.asset?.src || parent.thumb)) {
       sources.push({ key: `take:${parent.id}`, takeId: parent.id, src: parent.asset?.src || parent.thumb, name: "Current result",
@@ -1194,9 +1776,11 @@
         name: annotation ? `${asset.name} · region ${annotation.letter}` : asset.name,
         note: (annotation?.rawInstruction || (asset.generation ? "Earlier result: use only what the brief asks for." : "No note: use only what the brief asks for from this image.")) + fromVideo });
     }
-    const imageLimit = kind === "3d" ? 1 : kind === "video" ? videoImageLimit() : 16;
+    const limits = enforceModelLimits ? modelRefLimits(entry, kind) : { imagesMax: 16, videosMax: 3 };
+    const imageLimit = kind === "3d" ? 1 : enforceModelLimits ? limits.imagesMax : (kind === "video" ? Math.max(1, videoImageLimit()) : 16);
+    const videoLimit = kind === "3d" ? 0 : enforceModelLimits ? limits.videosMax : 3;
     const images = sources.filter((source) => !source.isVideo).slice(0, imageLimit);
-    const videos = kind === "3d" ? [] : sources.filter((source) => source.isVideo).slice(0, 3);
+    const videos = sources.filter((source) => source.isVideo).slice(0, videoLimit);
     images.forEach((source, index) => {
       source.refName = `@image${index + 1}`;
       source.exportFilename = `image${index + 1}.png`;
@@ -1268,33 +1852,115 @@
     parts.push("Keep the final prompt under 250 words and self-contained.");
     return parts.join("\n\n");
   }
-  async function runWriter({ brief, sources = [], parent, kind, session = null, objective = null, withSummary = false, extraSkillIds = [], transcript = "" }) {
-    const references = [];
-    sources = sources || [];
-    for (const source of sources) {
-      references.push({ filename: source.refName,
-        instruction: source.isVideo ? `${source.note} This image is a contact sheet sampled across the whole video; the video itself goes to the video model as ${source.refName}.` : source.note,
-        imageDataUrl: await sourceImage(source, 1536) });
+  let activeWriter = null;
+  const isStoppedError = (error) => Boolean(error && (error.stopped || error.name === "StoppedError" || error.name === "AbortError"));
+  function syncWriterStopUI() {
+    const running = Boolean(activeWriter || ui.chatBusy);
+    const btn = $("#previewButton");
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.toggle("is-stop", running);
+      if (running) {
+        const label = $("#previewLabel");
+        const glyph = $("#writerGlyph");
+        if (label) label.textContent = "Stop";
+        if (glyph) { glyph.textContent = "■"; glyph.style.background = ""; }
+        btn.title = "Stop prompt writer";
+      } else {
+        renderWriterButton();
+      }
     }
-    const skills = await skillInstructions(extraSkillIds);
-    const base = A.draftPayloadBase();
-    const sessionId = RESUMABLE.has(A.els.providerInput.value) ? (session || parent?.writerSession || null) : null;
-    const response = await fetch("/api/draft", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...base, draftingInstructions: skills.text || base.draftingInstructions,
-        objective: objective || writerObjective({ brief, sources, parent, kind }), references,
-        sessionId, ...(sessionId && transcript ? { transcript } : {}) }) });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "The prompt writer didn't answer.");
-    const prompt = String(result.finalPrompt || "").trim();
-    const summary = String(result.summary || "").trim();
-    if (!prompt && !(withSummary && summary)) throw new Error("The prompt writer returned an empty prompt.");
-    return { prompt, writer: result.model || writerName(), summary,
-      session: RESUMABLE.has(A.els.providerInput.value) ? result.responseId || null : null, skillNames: skills.names,
-      sessionReset: Boolean(result.sessionReset) };
+    const send = $("#chatSend");
+    if (send) {
+      send.classList.toggle("is-stop", running);
+      if (running) {
+        send.disabled = false;
+        send.title = "Stop generating";
+        send.setAttribute("aria-label", "Stop");
+        send.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>';
+      } else {
+        const input = $("#chatInput");
+        const hasRefs = chatSources().length > 0;
+        send.disabled = !input?.value.trim() && !ui.chatSkills.length && !hasRefs;
+        send.title = "Send (Enter)";
+        send.setAttribute("aria-label", "Send");
+        send.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7v5a3 3 0 0 1-3 3H6m0 0 4-4m-4 4 4 4"/></svg>';
+      }
+    }
+  }
+  async function stopWriter() {
+    const current = activeWriter;
+    if (!current) return false;
+    current.stopped = true;
+    current.controller.abort();
+    fetch(`/api/draft/${encodeURIComponent(current.id)}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }).catch(() => {});
+    return true;
+  }
+  async function runWriter({ brief, sources = [], parent, kind, session = null, objective = null, withSummary = false, extraSkillIds = [], transcript = "", signal = null }) {
+    const draftId = `draft-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const controller = new AbortController();
+    const writerToken = { id: draftId, controller, stopped: false };
+    activeWriter = writerToken;
+    syncWriterStopUI();
+    let onExtAbort = null;
+    if (signal) {
+      if (signal.aborted) { stopWriter(); throw stoppedError(); }
+      onExtAbort = () => { stopWriter(); };
+      signal.addEventListener("abort", onExtAbort, { once: true });
+    }
+    try {
+      const references = [];
+      sources = sources || [];
+      for (const source of sources) {
+        if (controller.signal.aborted || writerToken.stopped) throw stoppedError();
+        references.push({ filename: source.refName,
+          instruction: source.isVideo ? `${source.note} This image is a contact sheet sampled across the whole video; the video itself goes to the video model as ${source.refName}.` : source.note,
+          imageDataUrl: await sourceImage(source, 1536) });
+      }
+      if (controller.signal.aborted || writerToken.stopped) throw stoppedError();
+      const skills = await skillInstructions(extraSkillIds);
+      if (controller.signal.aborted || writerToken.stopped) throw stoppedError();
+      const base = A.draftPayloadBase();
+      const sessionId = RESUMABLE.has(A.els.providerInput.value) ? (session || parent?.writerSession || null) : null;
+      const response = await fetch("/api/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...base,
+          draftId,
+          draftingInstructions: skills.text || base.draftingInstructions,
+          objective: objective || writerObjective({ brief, sources, parent, kind }),
+          references,
+          sessionId,
+          ...(sessionId && transcript ? { transcript } : {}),
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (controller.signal.aborted || writerToken.stopped || result.cancelled) throw stoppedError();
+      if (!response.ok) throw new Error(result.error || "The prompt writer didn't answer.");
+      const prompt = String(result.finalPrompt || "").trim();
+      const summary = String(result.summary || "").trim();
+      if (!prompt && !(withSummary && summary)) throw new Error("The prompt writer returned an empty prompt.");
+      return { prompt, writer: result.model || writerName(), summary,
+        session: RESUMABLE.has(A.els.providerInput.value) ? result.responseId || null : null, skillNames: skills.names,
+        sessionReset: Boolean(result.sessionReset) };
+    } catch (error) {
+      if (controller.signal.aborted || writerToken.stopped || isStoppedError(error)) throw stoppedError();
+      throw error;
+    } finally {
+      if (signal && onExtAbort) signal.removeEventListener("abort", onExtAbort);
+      if (activeWriter?.id === draftId) activeWriter = null;
+      syncWriterStopUI();
+    }
   }
 
   // Decide the final prompt for a generation. Never blocks on the writer: falls back to a legend.
-  async function composePrompt({ brief, sources, parent, kind, busy, forceWriter = false }) {
+  async function composePrompt({ brief, sources, parent, kind, busy, forceWriter = false, signal = null }) {
     const draft = A.state.aiDraft;
     const signature = sourcesKey(sources);
     // Reuse an AI prompt only while it still matches what's on screen (same words, same references).
@@ -1303,10 +1969,10 @@
     if ((autoWrite() || forceWriter) && writerReady()) {
       busy?.update({ tone: "busy", title: "Writing the prompt", body: `${writerName()} is reading ${sources.length ? `${sources.length} reference${sources.length === 1 ? "" : "s"} and your words` : "your words"}…` });
       try {
-        const written = await runWriter({ brief, sources, parent, kind });
+        const written = await runWriter({ brief, sources, parent, kind, signal });
         return { prompt: withStyle(written.prompt), writer: written.writer, session: written.session };
       } catch (error) {
-        if (forceWriter) throw error;
+        if (forceWriter || isStoppedError(error)) throw error;
         toast("Used your words and notes as-is", { body: `${humanError(error.message)} Generation continues without the writer.`, timeout: 7000 });
       }
     }
@@ -1367,9 +2033,9 @@
       { role: "user", text: userText, refs, skills: activeSkillNames, at: Date.now() },
       { role: "pending", label: `${writerName()} is reading ${sources.length ? `${sources.length} reference${sources.length === 1 ? "" : "s"}` : "your request"}…` }
     );
-    renderChat();
-    button.disabled = true;
     ui.chatBusy = true;
+    renderChat();
+    syncWriterStopUI();
     try {
       const objective = `${writerObjective({ brief, sources, parent, kind })}\n\nAlso put a crisp conversational note in \`summary\`: start with one short sentence summarizing what you did, and if refining an earlier prompt, add brief Markdown bullet points under **What changed**.`;
       const written = await runWriter({ brief, sources, parent, kind, session: chat.session, objective, withSummary: true, extraSkillIds });
@@ -1406,15 +2072,21 @@
         actions: [{ label: "Generate", run: () => create() }, { label: "Export", run: () => A.exportPackage() }, { label: "Undo", run: () => { A.els.objectiveInput.value = original; ui.boxAI = null; autoGrow(); updateComposer(); } }] });
     } catch (error) {
       chat.messages = chat.messages.filter((m) => m.role !== "pending");
-      chat.messages.push({ role: "error", text: humanError(error.message), retryBrief: brief });
-      saveChat();
-      renderChat();
-      toast("Couldn't write the prompt", { tone: "error", body: humanError(error.message), action: { label: "Try again", run: () => writePrompt(extra) } });
+      if (isStoppedError(error)) {
+        saveChat();
+        renderChat();
+        toast("Stopped prompt writer", { timeout: 1800 });
+      } else {
+        chat.messages.push({ role: "error", text: humanError(error.message), retryBrief: brief });
+        saveChat();
+        renderChat();
+        toast("Couldn't write the prompt", { tone: "error", body: humanError(error.message), action: { label: "Try again", run: () => writePrompt(extra) } });
+      }
     } finally {
       ui.chatBusy = false;
-      button.disabled = false;
       renderChat();
       updateComposer();
+      syncWriterStopUI();
     }
   }
 
@@ -1715,6 +2387,98 @@
   }
   document.addEventListener("pointerdown", (event) => { if (gpu.menu && !gpu.menu.contains(event.target) && !event.target.closest("#gpuChip")) closeGpuMenu(); });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeGpuMenu(); });
+  function refreshLoraButton() {
+    const btn = $("#loraButton");
+    if (!btn) return;
+    const entry = selectedEntry();
+    const isComfy = entry?.provider === "comfyui";
+    btn.hidden = !isComfy;
+    const active = (ui.selectedComfyLoras || []).filter((l) => l && l.name);
+    const badge = $("#loraCountBadge");
+    if (badge) {
+      badge.hidden = active.length === 0;
+      badge.textContent = String(active.length);
+    }
+    btn.title = active.length ? `Local LoRAs active: ${active.map((l) => l.name).join(", ")}` : "Local ComfyUI LoRAs";
+  }
+  async function loadComfyLoras() {
+    try {
+      const res = await fetch("/api/comfy/loras", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        ui.comfyLoras = Array.isArray(data.loras) ? data.loras : [];
+      }
+    } catch { /* offline */ }
+    renderComfyLorasSettings();
+    refreshLoraButton();
+    return ui.comfyLoras;
+  }
+  function renderComfyLorasSettings() {
+    const host = $("#comfyLorasList");
+    if (!host) return;
+    const list = ui.comfyLoras || [];
+    host.innerHTML = list.length
+      ? list.map((name) => `<span class="comfy-lora-tag" title="${esc(name)}">${esc(name)}</span>`).join("")
+      : '<p class="muted">No local LoRAs found in ComfyUI/models/loras yet.</p>';
+  }
+  async function openLoraPicker() {
+    if (!ui.comfyLoras.length) await loadComfyLoras();
+    const loras = ui.comfyLoras || [];
+    const activeMap = new Map((ui.selectedComfyLoras || []).map((l) => [l.name, Number(l.strength ?? 0.8)]));
+    const rowsHtml = loras.length
+      ? loras.map((name) => {
+          const on = activeMap.has(name);
+          const val = on ? activeMap.get(name) : 0.8;
+          return `<div class="pop-lora-row" data-lora-search="${esc(name.toLowerCase())}">
+            <label title="${esc(name)}"><input type="checkbox" data-lora-toggle="${esc(name)}"${on ? " checked" : ""} /><span>${esc(name)}</span></label>
+            <input type="range" class="pop-lora-slider" min="0.1" max="2.0" step="0.05" value="${val}" data-lora-strength="${esc(name)}"${on ? "" : " disabled"} />
+            <span class="pop-lora-val">${Number(val).toFixed(2)}</span>
+          </div>`;
+        }).join("")
+      : '<p class="pop-empty">No LoRAs found in ComfyUI/models/loras.</p>';
+    const html = `<div class="pop-head"><div class="pop-head-row"><strong>Local LoRAs</strong><button type="button" class="text-button" data-lora-refresh>Refresh</button></div><small>Stacked onto your ComfyUI checkpoint when generating.</small></div>
+      <input class="pop-search" type="search" placeholder="Filter ${loras.length} LoRAs…" aria-label="Filter LoRAs" />
+      <div class="pop-scroll">${rowsHtml}</div>
+      <div class="pop-foot"><button type="button" data-lora-clear>Clear all</button><button type="button" data-lora-settings>ComfyUI settings →</button></div>`;
+    openPopover($("#loraButton"), html, { width: 390, onOpen(pop) {
+      const sync = () => {
+        const next = [];
+        pop.querySelectorAll("[data-lora-toggle]").forEach((cb) => {
+          const name = cb.dataset.loraToggle;
+          const slider = pop.querySelector(`[data-lora-strength="${CSS.escape(name)}"]`);
+          if (slider) slider.disabled = !cb.checked;
+          if (cb.checked) next.push({ name, strength: Number(slider?.value || 0.8) });
+        });
+        ui.selectedComfyLoras = next;
+        store.set("aiCanvasComfyLoras", next);
+        refreshLoraButton();
+      };
+      const search = pop.querySelector(".pop-search");
+      search?.focus();
+      search?.addEventListener("input", () => {
+        const q = search.value.trim().toLowerCase();
+        pop.querySelectorAll("[data-lora-search]").forEach((r) => { r.hidden = Boolean(q && !r.dataset.loraSearch.includes(q)); });
+      });
+      pop.querySelectorAll("[data-lora-toggle]").forEach((cb) => cb.addEventListener("change", sync));
+      pop.querySelectorAll("[data-lora-strength]").forEach((slider) => slider.addEventListener("input", () => {
+        const valSpan = slider.nextElementSibling;
+        if (valSpan) valSpan.textContent = Number(slider.value).toFixed(2);
+        sync();
+      }));
+      pop.querySelector("[data-lora-clear]")?.addEventListener("click", () => {
+        ui.selectedComfyLoras = [];
+        store.set("aiCanvasComfyLoras", []);
+        closePopover();
+        refreshLoraButton();
+      });
+      pop.querySelector("[data-lora-refresh]")?.addEventListener("click", async () => {
+        await loadComfyLoras();
+        closePopover();
+        openLoraPicker();
+      });
+      pop.querySelector("[data-lora-settings]")?.addEventListener("click", () => openSettings("comfy"));
+    } });
+  }
   async function loadComfy() {
     try {
       const response = await fetch("/api/comfy/status", { cache: "no-store" });
@@ -1723,6 +2487,7 @@
     comfyChipSync();
     renderComfySettings();
     renderModelButton();
+    loadComfyLoras();
   }
   function renderComfySettings() {
     const c = ui.comfy;
@@ -1763,6 +2528,7 @@
     if (starter) starter.hidden = !c.installDir || (c.workflows || []).some((wf) => wf.starter);
     const list = $("#comfyWorkflowList");
     if (!list) return;
+    renderComfyLorasSettings();
     const workflows = c.workflows || [];
     if (!workflows.length) {
       list.innerHTML = `<p class="muted">No workflows yet. Add the starter workflows above, or import any ComfyUI workflow exported in API format.</p>`;
@@ -1822,7 +2588,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: live.controller.signal,
-        body: JSON.stringify({ workflowId, prompt: promptText, references, videoReferences, aspectRatio: $("#aspectSelect")?.value || "", runId: previewKey }),
+        body: JSON.stringify({ workflowId, prompt: promptText, references, videoReferences, loras: ui.selectedComfyLoras || [], aspectRatio: $("#aspectSelect")?.value || "", runId: previewKey }),
       });
       live.requested = true;
       const result = await response.json().catch(() => ({}));
@@ -2588,7 +3354,9 @@
     ].join("|");
     const send = $("#chatSend");
     const input = $("#chatInput");
-    if (send && input) send.disabled = Boolean(ui.chatBusy) || (!input.value.trim() && !ui.chatSkills.length && !sources.length);
+    const running = Boolean(ui.chatBusy || activeWriter);
+    if (send && input) send.disabled = !running && (!input.value.trim() && !ui.chatSkills.length && !sources.length);
+    syncWriterStopUI();
     if (!force && sig === chatAttSignature) return;
     chatAttSignature = sig;
     const chips = [];
@@ -2881,6 +3649,7 @@
     if (input) { input.value = ""; input.style.height = "auto"; }
     closeSlashMenu();
     renderChat();
+    syncWriterStopUI();
     try {
       const written = await runWriter({ brief: text, sources: newSources, kind: ui.kind, session: chat.session,
         objective: chatObjective(text, chat, current, newSources, threadSources), withSummary: true, extraSkillIds,
@@ -2915,11 +3684,18 @@
       if (ui.boxAI) ui.boxAI.session = chat.session;
     } catch (error) {
       chat.messages = chat.messages.filter((m) => m.role !== "pending");
-      chat.messages.push({ role: "error", text: humanError(error.message) });
-      saveChat();
+      if (isStoppedError(error)) {
+        if (input && !input.value.trim()) input.value = text;
+        saveChat();
+        toast("Stopped prompt writer", { timeout: 1800 });
+      } else {
+        chat.messages.push({ role: "error", text: humanError(error.message) });
+        saveChat();
+      }
     } finally {
       ui.chatBusy = false;
       renderChat();
+      syncWriterStopUI();
       $("#chatInput")?.focus();
     }
   }
@@ -3132,7 +3908,17 @@
       if (A.state.currentProject?.id !== projectId) return;
       const asset = await placeMedia({ ...run.result, kind: run.result.kind || run.kind }, {
         x: pending?.x, y: pending?.y, pendingKey: pending ? run.id : undefined, anchor,
-        generation: { takeId: run.id, runId: run.id, prompt: run.prompt, model: run.modelLabel } });
+        generation: {
+          takeId: run.id,
+          runId: run.id,
+          kind: run.kind,
+          prompt: run.prompt || "",
+          model: run.modelLabel || "",
+          modelId: run.model || "",
+          params: run.params || {},
+          mode: run.mode || "",
+          referenceAssetIds: run.referenceAssetIds || [],
+        } });
       if (asset) toast(`${KIND_TITLE[run.kind] || "Result"} ready`, { tone: "success", body: run.modelLabel || "", action: { label: "Show", run: () => { A.selectItem({ type: "asset", assetId: asset.id }); A.focusCanvasAsset(asset); } } });
     } catch { /* stays in History; Show on canvas can place it again */ }
     finally { A.removePendingPreview(run.id); runsUi.pending.delete(run.id); runsUi.placing.delete(run.id); }
@@ -3165,6 +3951,46 @@
     if (!(amount > 0)) return "";
     const text = `$${amount < 0.1 ? amount.toFixed(3).replace(/0$/, "") : amount.toFixed(2)}`;
     return exact && (!perSecond || duration > 0) ? `≈ ${text}` : `from ${text}`;
+  }
+  function pickerPriceInfo(entry) {
+    if (!entry) return { text: "", title: "" };
+    if (entry.source === "comfy" || entry.provider === "comfy" || entry.provider === "comfyui") {
+      return { text: "Free · GPU", title: "Runs locally on your GPU ($0)" };
+    }
+    if (entry.provider === "huggingface") {
+      return { text: "Free tier", title: "Uses Hugging Face free credits" };
+    }
+    if (entry.credits !== undefined && entry.credits !== null && String(entry.credits).trim() !== "") {
+      const perSecond = entry.priceUnit === "per_second";
+      return {
+        text: perSecond ? `${entry.credits} cr/s` : `${entry.credits} cr`,
+        title: perSecond ? `${entry.credits} credits per second` : `${entry.credits} credits per generation`,
+      };
+    }
+    const prices = entry.prices;
+    if (!prices || typeof prices !== "object") return { text: "", title: "" };
+    const num = (key) => (typeof prices[key] === "number" && Number.isFinite(prices[key]) ? prices[key] : null);
+    const fmt = (n) => `$${n < 0.1 ? n.toFixed(3).replace(/0$/, "") : n.toFixed(2)}`;
+    const perSecond = entry.priceUnit === "per_second" || entry.kind === "video";
+    const flat = num("*");
+    if (flat !== null && flat > 0) {
+      return {
+        text: perSecond ? `${fmt(flat)}/s` : fmt(flat),
+        title: perSecond ? `${fmt(flat)} per second (≈ ${fmt(flat * 5)} for 5s)` : `${fmt(flat)} per generation`,
+      };
+    }
+    const plain = Object.keys(prices).filter((k) => !k.includes("+") && num(k) !== null).map(num);
+    if (!plain.length) return { text: "", title: "" };
+    const minRate = Math.min(...plain);
+    const maxRate = Math.max(...plain);
+    if (!(minRate > 0)) return { text: "", title: "" };
+    const same = Math.abs(maxRate - minRate) < 1e-6;
+    return {
+      text: perSecond ? `${same ? "" : "from "}${fmt(minRate)}/s` : `${same ? "" : "from "}${fmt(minRate)}`,
+      title: perSecond
+        ? `${same ? fmt(minRate) : `${fmt(minRate)}–${fmt(maxRate)}`}/s (≈ ${fmt(minRate * 5)} for 5s)`
+        : `${same ? fmt(minRate) : `${fmt(minRate)}–${fmt(maxRate)}`} depending on quality/resolution`,
+    };
   }
 
   // ---- live price: POST /api/estimate (VidLab quote), shared by the prompt bar and the node inspector.
@@ -3223,14 +4049,23 @@
     const asset = A.findAsset(assetId);
     if (!asset) return null;
     const run = runsUi.runs.find((item) => item.id === asset.generation?.runId || (asset.sourceFile && item.result?.sourceFile === asset.sourceFile));
-    if (!run) return null;
-    return { kind: run.kind, prompt: run.prompt, model: run.model, modelLabel: run.modelLabel, params: run.params || {}, mode: run.mode || "",
-      referenceAssetIds: run.referenceAssetIds || [], runId: run.id };
+    const gen = asset.generation || null;
+    if (!run && !gen) return null;
+    return {
+      kind: run?.kind || gen?.kind || (asset.type === "video" ? "video" : "image"),
+      prompt: run?.prompt || gen?.prompt || "",
+      model: run?.model || gen?.modelId || gen?.model || "",
+      modelLabel: run?.modelLabel || gen?.model || "",
+      params: run?.params || gen?.params || {},
+      mode: run?.mode || gen?.mode || "",
+      referenceAssetIds: (run?.referenceAssetIds && run.referenceAssetIds.length ? run.referenceAssetIds : gen?.referenceAssetIds) || [],
+      runId: run?.id || gen?.runId || "",
+    };
   }
   function takeAction(take, action) {
     if (action === "rerun") {
       create({ kind: take.kind, brief: take.brief || "", finalPrompt: take.finalPrompt || take.prompt, writer: take.writer, parent: null, keepText: true,
-        model: take.modelChoice || "auto", modelId: take.modelId, aspectRatio: take.aspectRatio, referenceAssetIds: take.referenceAssetIds });
+        model: take.modelChoice || "", modelId: take.modelId, aspectRatio: take.aspectRatio, referenceAssetIds: take.referenceAssetIds });
     }
   }
 
@@ -3307,25 +4142,59 @@
       dropped = built.dropped;
     }
     if (parent?.asset) sources = sources.filter((source) => source.asset?.id !== parent.asset.id);
-    if (kind === "3d" && !sources.length) { toast("Attach or select an image to turn into 3D", { body: "Drag an image into the prompt bar or click one on the canvas, then press Generate." }); return; }
-    if (kind !== "3d" && !brief && !options.finalPrompt) {
-      toast(parent ? "Say what to change" : "Describe what you want first", { body: parent ? "For example: “make it night” or “close-up, softer light”." : "One line is enough. Try: “a glass perfume bottle on wet black stone, rim light”." });
-      A.els.objectiveInput.focus();
-      return;
-    }
     const model = options.model ?? $("#modelSelect").value;
-    const entry = model === "auto" ? autoEntry(kind, sources.length > 0) : catalogFor(kind).find((e) => e.id === model);
-    if (!entry && model === "auto" && !ui.hub?.mockMode) {
-      toast(`Connect a service that makes ${KIND_LABEL[kind]}s`, { tone: "error", body: kind === "3d" ? "Add fal.ai or Replicate for 3D." : "One VidLab key unlocks every image and video model.", action: { label: "Add key", run: () => openSettings("connections") } });
+    const entry = (!model || model === "auto") ? null : catalogFor(kind).find((e) => e.id === model);
+    if (!entry) {
+      toast("Select a model first", {
+        tone: "error",
+        body: `Pick a ${KIND_LABEL[kind]} model in the bar before generating.`,
+        action: { label: "Pick model", run: () => openModelPicker() },
+      });
       return;
     }
     if (entry && !isAvailable(entry)) {
       toast(`${entry.label} needs a ${connectionName(entry.provider)} key`, { tone: "error", action: { label: "Add key", run: () => openSettings("connections") } });
       return;
     }
+    if (entry.promptOptional && !sources.length && !options.referenceAssetIds) {
+      const selectedMatch = A.getSelectedAssets().filter((asset) => asset.type === (kind === "3d" ? "image" : kind));
+      if (selectedMatch.length) {
+        const builtSel = referenceSources({ items: expandAssetItems(selectedMatch), parent, kind });
+        sources = builtSel.sources;
+        dropped += builtSel.dropped;
+      }
+    }
+    if (kind === "3d" && !sources.length) { toast("Attach or select an image to turn into 3D", { body: "Drag an image into the prompt bar or click one on the canvas, then press Generate." }); return; }
+    if (entry.promptOptional && !sources.length) {
+      toast(`Attach or select ${kind === "video" ? "a video" : "an image"} for ${prettyModelName(entry) || entry.label}`, {
+        body: `Click or drag ${kind === "video" ? "a video" : "an image"} reference, then run again.`,
+      });
+      return;
+    }
+    if (kind !== "3d" && !entry.promptOptional && !brief && !options.finalPrompt) {
+      toast(parent ? "Say what to change" : "Describe what you want first", { body: parent ? "For example: “make it night” or “close-up, softer light”." : "One line is enough. Try: “a glass perfume bottle on wet black stone, rim light”." });
+      A.els.objectiveInput.focus();
+      return;
+    }
     const modelId = options.modelId ?? (entry?.needsModelId ? $("#modelIdInput").value.trim() : "");
     if (entry?.needsModelId && !modelId) { toast("Enter the model ID", { body: "Type it in the box next to the model picker." }); $("#modelIdInput").focus(); return; }
-    if (dropped) toast(`Using the first ${sources.length} reference${sources.length === 1 ? "" : "s"}`, { body: `${KIND_TITLE[kind]} models take ${kind === "image" ? "up to 16 images" : "one image"}; ${dropped} more ${dropped === 1 ? "was" : "were"} left out.` });
+    // Apply live model schema limits automatically before sending
+    const refLimits = modelRefLimits(entry, kind);
+    const rawImgs = sources.filter((s) => !s.isVideo);
+    const rawVids = sources.filter((s) => s.isVideo);
+    const capImgs = kind === "3d" ? rawImgs.slice(0, 1) : rawImgs.slice(0, refLimits.imagesMax);
+    const capVids = kind === "video" ? rawVids.slice(0, refLimits.videosMax) : [];
+    const schemaDropped = (rawImgs.length - capImgs.length) + (rawVids.length - capVids.length);
+    if (schemaDropped > 0) {
+      sources = [...capImgs, ...capVids];
+      dropped += schemaDropped;
+    }
+    if (dropped) {
+      const mName = entry?.label || KIND_TITLE[kind];
+      toast(`Using ${sources.length} reference${sources.length === 1 ? "" : "s"} (${mName} limit)`, {
+        body: refLimits.summary ? `${refLimits.summary} · ${dropped} extra skipped` : `${dropped} extra skipped`,
+      });
+    }
 
     const anchor = options.anchor || parent?.asset || sources.find((source) => source.asset)?.asset || A.getSelectedAssets()[0] || null;
     ui.genSources = sources;
@@ -3375,11 +4244,16 @@
     try {
       // Text the writer already wrote (Get prompt or Claude) is sent as-is: never rewritten twice.
       if (!composed.prompt && ui.boxAI && brief && !options.brief) composed = { prompt: brief, writer: ui.boxAI.writer, session: ui.boxAI.session || null };
-      if (!composed.prompt && kind !== "3d") {
+      if (!composed.prompt && kind !== "3d" && !(entry?.promptOptional && !brief)) {
         takes.forEach((take) => A.updatePendingPreview(take.id, "Writing the prompt…"));
-        composed = await composePrompt({ brief, sources, parent, kind, busy });
+        const primarySignal = liveRuns.get(takes[0]?.id)?.controller?.signal;
+        composed = await composePrompt({ brief, sources, parent, kind, busy, signal: primarySignal });
       }
     } catch (error) {
+      if (isStoppedError(error)) {
+        takes.forEach((take) => { Object.assign(take, { status: "stopped", stopped: true }); A.removePendingPreview(take.id); runEnd(take.id); });
+        busy.close(); updateComposer(); return;
+      }
       composed = { prompt: brief, writer: null };
     }
     takes.forEach((take) => Object.assign(take, { finalPrompt: composed.prompt, writer: composed.writer, writerSession: composed.session || parent?.writerSession || null }));
@@ -3429,7 +4303,7 @@
           // a safety cap, not the exact price: VidLab's own reserve, else the quote + 25%, so small price moves never fail a run
           ? (ui.quote.reserved > ui.quote.price ? ui.quote.reserved : Math.ceil(ui.quote.price * 125) / 100) : 0;
         const reqBody = isComfy
-          ? { workflowId: entry.workflowId, prompt: composed.prompt, references, videoReferences, aspectRatio, runId: take.id, referenceAssetIds: take.referenceAssetIds }
+          ? { workflowId: entry.workflowId, prompt: composed.prompt, references, videoReferences, loras: ui.selectedComfyLoras || [], aspectRatio, runId: take.id, referenceAssetIds: take.referenceAssetIds }
           : { kind, prompt: composed.prompt, references: sendRefs, videoReferences, model, modelId, aspectRatio, runId: take.id, referenceAssetIds: take.referenceAssetIds,
               count, options: { ...genOpts, ...(quoted ? { maxCostUsd: quoted } : {}) }, ...(endImage ? { endImage } : {}) };
         live.requested = true;
@@ -3446,7 +4320,17 @@
           y: pending?.y,
           pendingKey: take.id,
           anchor,
-          generation: { takeId: take.id, runId: take.id, prompt: composed.prompt, model: result.modelLabel },
+          generation: {
+            takeId: take.id,
+            runId: take.id,
+            kind,
+            prompt: composed.prompt || "",
+            model: result.modelLabel || entry?.label || "",
+            modelId: entry?.id || model || "",
+            params: { ...genOpts, ...(aspectRatio ? { aspectRatio } : {}), ...(count > 1 ? { count } : {}) },
+            mode: gctx?.values?.mode || "",
+            referenceAssetIds: take.referenceAssetIds || [],
+          },
         });
         markRunSeen(project.id, take.id);
         Object.assign(take, { status: "done", modelLabel: result.modelLabel, providerName: result.providerName, thumb: result.media.kind === "3d" ? asset?.src : result.media.src, assetId: asset?.id, finishedAt: Date.now(), mock: result.mock });
@@ -3735,6 +4619,33 @@
       barButton("◫", "Open in Nodes", () => window.AICanvasNodes.openAsset(asset.id), false, "Open this in the node editor"),
       ...(window.AICanvasNodes.remix ? [barButton("↻", "Remix", () => window.AICanvasNodes.remix(asset.id), false, "Start a node graph that remakes this")] : []),
     ] : []);
+    const addMcpToolsButton = (asset) => {
+      const mcpTools = catalogFor(asset.type).filter((e) => e.source === "mcp" && e.promptOptional && isAvailable(e));
+      if (!mcpTools.length) return null;
+      return barButton("✦", "Tools", () => {
+        openPopover(bar, `<div class="pop-head"><strong>MCP tools</strong><small>One-click tools for this ${esc(asset.type)}</small></div><div class="pop-scroll">${mcpTools.map((t) => {
+          const price = pickerPriceInfo(t);
+          const sub = [t.group || connectionName(t.provider), price.text].filter(Boolean).join(" · ");
+          return `<button type="button" class="pop-item" data-run-mcp="${esc(t.id)}"><span class="pop-item-main"><strong>${esc(prettyModelName(t) || t.label)}</strong>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button>`;
+        }).join("")}</div>`, { width: 280, onOpen(pop) {
+          pop.querySelectorAll("[data-run-mcp]").forEach((btn) => btn.addEventListener("click", () => {
+            const toolEntry = mcpTools.find((t) => t.id === btn.dataset.runMcp);
+            closePopover();
+            if (!toolEntry) return;
+            create({
+              kind: asset.type,
+              model: toolEntry.id,
+              parent: null,
+              brief: "",
+              finalPrompt: "",
+              referenceAssetIds: [asset.id],
+              anchor: asset,
+              keepText: true,
+            });
+          }));
+        } });
+      }, false, `Run a 1-click MCP tool on this ${asset.type}`);
+    };
     const addTemplate = (primary = false) => barButton("★", "Add to Templates", () => startSaveTemplate(assets, annotations), primary, "Save to reusable Templates library");
     if (!assets.length && annotations.length) {
       const cropLabel = annotations.length > 1 ? `Crop ${annotations.length} regions` : "Crop to canvas";
@@ -3812,6 +4723,8 @@
         barButton("✦", "Get prompt", () => writePrompt()),
         sep(), addTemplate(false));
       const toolWfs = (ui.comfy?.workflows || []).filter((w) => w.kind === "tool");
+      const mcpToolsBtn = addMcpToolsButton(single);
+      if (mcpToolsBtn) bar.append(mcpToolsBtn);
       if (toolWfs.length) {
         bar.append(barButton("⚡", "Workflows", () => {
           const anchorEl = bar;
@@ -3831,6 +4744,8 @@
         addTemplate(false),
       );
       const toolWfs = (ui.comfy?.workflows || []).filter((w) => w.kind === "tool");
+      const mcpToolsBtn = addMcpToolsButton(single);
+      if (mcpToolsBtn) bar.append(mcpToolsBtn);
       if (toolWfs.length) {
         bar.append(barButton("⚡", "Workflows", () => {
           const anchorEl = bar;
@@ -3846,9 +4761,14 @@
     }
   }
   function variations(asset) {
+    const model = ui.kind === "image" ? $("#modelSelect").value : currentModel("image");
+    if (!model || model === "auto") {
+      toast("Select a model first", { tone: "error", body: "Pick an image model in the bar before generating.", action: { label: "Pick model", run: () => openModelPicker() } });
+      return;
+    }
     const base = A.els.objectiveInput.value.trim() || "A fresh variation of Image 1. Keep the subject, palette and mood; vary composition, pose and details.";
-    create({ kind: "image", parent: null, keepText: true, brief: base, referenceAssetIds: [asset.id], anchor: asset, model: "auto" });
-    setTimeout(() => create({ kind: "image", parent: null, keepText: true, brief: `${base} Explore a different angle and lighting.`, referenceAssetIds: [asset.id], anchor: asset, model: "auto" }), 150);
+    create({ kind: "image", parent: null, keepText: true, brief: base, referenceAssetIds: [asset.id], anchor: asset, model });
+    setTimeout(() => create({ kind: "image", parent: null, keepText: true, brief: `${base} Explore a different angle and lighting.`, referenceAssetIds: [asset.id], anchor: asset, model }), 150);
   }
   function startEdit(asset) {
     const bar = $("#selectionBar");
@@ -3863,9 +4783,10 @@
       if (!text) return;
       finish();
       const continuing = asset.generation ? threadParent() : null;
+      const model = ui.kind === "image" ? $("#modelSelect").value : currentModel("image");
       create(continuing
-        ? { kind: "image", brief: text, parent: continuing, anchor: asset, keepText: true, model: ui.kind === "image" ? $("#modelSelect").value : "auto" }
-        : { kind: "image", parent: null, keepText: true, brief: `Edit Image 1: ${text}. Keep everything else the same.`, referenceAssetIds: [asset.id], anchor: asset, model: ui.kind === "image" ? $("#modelSelect").value : "auto" });
+        ? { kind: "image", brief: text, parent: continuing, anchor: asset, keepText: true, model }
+        : { kind: "image", parent: null, keepText: true, brief: `Edit Image 1: ${text}. Keep everything else the same.`, referenceAssetIds: [asset.id], anchor: asset, model });
     });
     form.querySelector("[data-cancel]").addEventListener("click", finish);
     input.addEventListener("keydown", (event) => { event.stopPropagation(); if (event.key === "Escape") finish(); });
@@ -4002,8 +4923,13 @@
   const KIND_NAMES = { image: "Image", video: "Video", "3d": "3D", none: "Off" };
   function mcpRow(server) {
     const counts = ["image", "video", "3d"].map((kind) => [kind, server.generators.filter((g) => g.kind === kind).length]).filter(([, n]) => n);
+    const modelCounts = ["image", "video", "3d"]
+      .map((kind) => [kind, (ui.hub?.catalog || []).filter((e) => e.provider === server.id && e.kind === kind).length])
+      .filter(([, n]) => n);
     const state = server.connected
-      ? (counts.length ? `● ${counts.map(([kind, n]) => `${n} ${KIND_NAMES[kind].toLowerCase()} tool${n === 1 ? "" : "s"}`).join(" · ")}` : "● Connected, but no image/video/3D tools were found. Mark them below.")
+      ? (counts.length
+        ? `● ${counts.map(([kind, n]) => `${n} ${KIND_NAMES[kind].toLowerCase()} tool${n === 1 ? "" : "s"}`).join(" · ")}${modelCounts.length ? ` (${modelCounts.map(([kind, n]) => `${n} ${kind}`).join(", ")})` : ""}`
+        : "● Connected, but no image/video/3D tools were found. Mark them below.")
       : server.needsSignIn ? "Sign in to finish connecting." : server.error ? `Not connected: ${esc(server.error)}` : "Connecting…";
     const tools = server.tools.length ? `<details class="mcp-tools"><summary>${server.tools.length} tools · choose which ones make media</summary>${server.tools.map((tool) =>
       `<label class="mcp-tool"><span>${esc(tool.title || tool.name)}<small>${esc(tool.name)}</small></span><select data-tool="${esc(tool.name)}">${Object.entries(KIND_NAMES).map(([value, label]) =>
@@ -4061,16 +4987,122 @@
     const target = $("#mcpAddTarget").value.trim();
     if (!target) { $("#mcpAddTarget").focus(); return; }
     const isUrl = /^https?:\/\//i.test(target);
-    const busy = toast("Connecting", { tone: "busy", body: isUrl ? target : "Starting the command…" });
+    const busy = toast("Connecting MCP", { tone: "busy", body: target.startsWith("{") ? "Parsing JSON snippet…" : isUrl ? target : "Starting server…" });
     try {
-      const result = await mcpRequest("/api/mcp", { name: $("#mcpAddName").value.trim(), url: isUrl ? target : "", command: isUrl ? "" : target, token: $("#mcpAddToken").value.trim() });
+      const result = await mcpRequest("/api/mcp", {
+        raw: target,
+        name: $("#mcpAddName").value.trim(),
+        url: isUrl ? target : "",
+        command: isUrl || target.startsWith("{") ? "" : target,
+        token: $("#mcpAddToken").value.trim(),
+      });
+      const addedCount = (result.addedIds || []).length || 1;
       const server = (result.servers || []).find((item) => item.id === result.id);
-      busy.update({ tone: server?.connected ? "success" : "info", title: server?.connected ? `${server.name} connected` : `${server?.name || "Connection"} added`,
-        body: server?.connected ? `${server.generators.length} media tool${server.generators.length === 1 ? "" : "s"} now in the model picker.` : "" , timeout: 3000 });
+      busy.update({
+        tone: server?.connected ? "success" : "info",
+        title: addedCount > 1 ? `Added ${addedCount} MCP servers` : server?.connected ? `${server.name} connected` : `${server?.name || "MCP"} added`,
+        body: server?.connected ? `${server.generators.length} media tool${server.generators.length === 1 ? "" : "s"} ready` : "",
+        timeout: 3000,
+      });
       $("#mcpAddTarget").value = ""; $("#mcpAddName").value = ""; $("#mcpAddToken").value = "";
       await afterMcp(result, server?.name);
     } catch (error) {
-      busy.update({ tone: "error", title: "Couldn't add the connection", body: humanError(error.message) });
+      busy.update({ tone: "error", title: "Couldn't add MCP connection", body: humanError(error.message) });
+    }
+  }
+
+  // ------------------------------------------------------------------ in-app GitHub updater
+  function renderUpdater() {
+    const info = ui.updateInfo;
+    const pill = $("#updateAvailableBtn");
+    if (pill) {
+      pill.hidden = !info?.updateAvailable;
+      if (info?.latestVersion) pill.textContent = `↑ ${info.latestVersion}`;
+    }
+    const dot = $("#updaterDot");
+    const title = $("#updaterTitle");
+    const sub = $("#updaterSub");
+    const applyBtn = $("#updaterApplyBtn");
+    if (!title || !info) return;
+    if (dot) dot.style.background = info.updateAvailable ? "var(--ok)" : info.ok ? "var(--ink-3)" : "var(--faint)";
+    if (info.updateAvailable) {
+      title.textContent = `Update available: ${info.latestVersion || "New release"}`;
+      sub.textContent = `Current: ${info.currentVersion || info.currentSha || "local"} · ${info.repo || "GitHub"}`;
+    } else if (info.ok) {
+      title.textContent = `Up to date (${info.currentVersion || info.currentSha || "local"})`;
+      sub.textContent = info.repo ? `${info.repo} · checked on GitHub` : "GitHub release updater";
+    } else {
+      title.textContent = `Version ${info.currentVersion || "local"}`;
+      sub.textContent = info.reason || "Check failed";
+    }
+    if (applyBtn) applyBtn.hidden = !info.updateAvailable || !info.canAutoUpdate;
+  }
+  async function checkAppUpdates(force = false) {
+    try {
+      const res = await fetch(`/api/system/update-check${force ? "?force=1" : ""}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      ui.updateInfo = await res.json();
+      renderUpdater();
+      if (force && ui.updateInfo.ok) {
+        toast(ui.updateInfo.updateAvailable ? `Update ${ui.updateInfo.latestVersion} available` : "AI Canvas is up to date", {
+          tone: ui.updateInfo.updateAvailable ? "info" : "success",
+          timeout: 2400,
+        });
+      }
+      return ui.updateInfo;
+    } catch { return null; }
+  }
+  async function restartAndReload() {
+    const busy = toast("Restarting AI Canvas…", { tone: "busy" });
+    try {
+      const res = await fetch("/api/system/restart", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await res.json().catch(() => ({}));
+      if (data.testMode) { busy.close(); return; }
+      const deadline = Date.now() + 25000;
+      await sleep(700);
+      while (Date.now() < deadline) {
+        try {
+          const h = await fetch("/api/health", { cache: "no-store" });
+          if (h.ok) { window.location.reload(); return; }
+        } catch { /* waiting for restart */ }
+        await sleep(600);
+      }
+      busy.update({ tone: "info", title: "Restart triggered — reload page", action: { label: "Reload", run: () => window.location.reload() } });
+    } catch {
+      window.location.reload();
+    }
+  }
+  async function applyAppUpdate() {
+    const applyBtn = $("#updaterApplyBtn");
+    const restartBtn = $("#updaterRestartBtn");
+    const logEl = $("#updaterLog");
+    if (applyBtn) { applyBtn.disabled = true; applyBtn.textContent = "Updating…"; }
+    if (logEl) { logEl.hidden = false; logEl.textContent = "Starting update…"; }
+    const busy = toast("Updating from GitHub…", { tone: "busy" });
+    try {
+      const startRes = await fetch("/api/system/update-apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const startData = await startRes.json().catch(() => ({}));
+      const jobId = startData.job?.id;
+      if (!startRes.ok || !jobId) throw new Error(startData.error || "Could not start updater.");
+      while (true) {
+        await sleep(700);
+        const pollRes = await fetch(`/api/system/update-apply/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        const pollData = await pollRes.json().catch(() => ({}));
+        const job = pollData.job || {};
+        if (logEl && job.log) logEl.textContent = job.log;
+        if (job.status === "done") {
+          busy.update({ tone: "success", title: job.needsRestart ? "Updated! Restarting…" : "Already up to date", timeout: 2200 });
+          if (applyBtn) applyBtn.hidden = true;
+          if (restartBtn) restartBtn.hidden = !job.needsRestart;
+          if (job.needsRestart) await restartAndReload();
+          break;
+        }
+        if (job.status === "error") throw new Error(job.error || "Update failed.");
+      }
+    } catch (error) {
+      busy.update({ tone: "error", title: "Update failed", body: humanError(error.message) });
+    } finally {
+      if (applyBtn) { applyBtn.disabled = false; applyBtn.textContent = "Update now"; }
     }
   }
 
@@ -4137,7 +5169,10 @@
 
   // ------------------------------------------------------------------ defaults vs. this session
   // Settings holds the defaults. The prompt bar can switch writer or model for this session only.
-  const defaultModel = (kind) => store.get(`aiCanvasModel:${kind}`, "auto");
+  const defaultModel = (kind) => {
+    const saved = store.get(`aiCanvasModel:${kind}`, "");
+    return saved === "auto" ? "" : saved;
+  };
   const currentModel = (kind) => ui.sessionModel?.[kind] ?? defaultModel(kind);
   const defaultWriter = () => store.get("aiCanvasDefaultWriter", null);
   const writerOff = () => (ui.sessionWriterOff ?? !store.get("aiCanvasAutoWrite", true));
@@ -4202,9 +5237,18 @@
       target.textContent = off ? "—" : glyph.text;
       target.style.background = off ? "rgba(255,255,255,.1)" : glyph.background;
     }
-    const refining = Boolean(ui.boxAI && A.els.objectiveInput.value.trim() === ui.boxAI.text);
-    $("#previewLabel").textContent = refining ? "Follow up" : "Get prompt";
-    $("#previewButton").title = refining ? `Chat with ${glyph.label} about this prompt (same conversation)` : `${glyph.label} turns your words, notes and references into a detailed prompt`;
+    const previewBtn = $("#previewButton");
+    if (activeWriter || ui.chatBusy) {
+      previewBtn?.classList.add("is-stop");
+      $("#previewLabel").textContent = "Stop";
+      if ($("#writerGlyph")) { $("#writerGlyph").textContent = "■"; $("#writerGlyph").style.background = ""; }
+      if (previewBtn) previewBtn.title = "Stop prompt writer";
+    } else {
+      previewBtn?.classList.remove("is-stop");
+      const refining = Boolean(ui.boxAI && A.els.objectiveInput.value.trim() === ui.boxAI.text);
+      $("#previewLabel").textContent = refining ? "Follow up" : "Get prompt";
+      $("#previewButton").title = refining ? `Chat with ${glyph.label} about this prompt (same conversation)` : `${glyph.label} turns your words, notes and references into a detailed prompt`;
+    }
     renderChatHead();
     const writerButton = $("#writerButton");
     if (!writerButton) return;
@@ -4260,9 +5304,12 @@
     for (const kind of ["image", "video", "3d"]) {
       const select = $(`#defaultModel-${kind}`);
       const entries = catalogFor(kind);
-      select.innerHTML = `<option value="auto">Auto: best connected model</option>${entries.map((entry) =>
-        `<option value="${esc(entry.id)}">${esc(entry.label)}${isAvailable(entry) ? "" : " (needs key)"}</option>`).join("")}`;
-      select.value = [...select.options].some((option) => option.value === defaultModel(kind)) ? defaultModel(kind) : "auto";
+      select.innerHTML = `<option value="">None (pick in prompt bar)</option>${entries.map((entry) => {
+        const p = pickerPriceInfo(entry).text;
+        return `<option value="${esc(entry.id)}">${esc(entry.label)}${p ? ` · ${esc(p)}` : ""}${isAvailable(entry) ? "" : " (needs key)"}</option>`;
+      }).join("")}`;
+      const def = defaultModel(kind);
+      select.value = def && [...select.options].some((option) => option.value === def) ? def : "";
     }
   }
 
@@ -4369,7 +5416,7 @@
       { title: "Generate video", run: () => { setKind("video"); create(); } },
       { title: "Generate 3D model from selection", run: () => { setKind("3d"); create(); } },
       { title: "Get prompt from your writer", run: () => writePrompt() },
-      { title: "Choose model", run: openModelPicker },
+      { title: "Choose / swap model", hint: "Ctrl M", run: openModelPicker },
       { title: "Add media from this device", hint: "I", run: () => A.els.fileInput.click() },
       { title: "Draw blank image", hint: "N", run: () => A.openBlankImageEditor() },
       { title: "Paste a link (image or video page)", run: () => openPalette("link") },
@@ -4473,7 +5520,7 @@
 
   // ------------------------------------------------------------------ shortcuts
   const SHORTCUTS = [
-    ["Ctrl K", "Search & commands"], ["↵", "Generate (in the bar)"], ["Shift ↵", "New line"], ["1 · 2 · 3", "Image · Video · 3D"],
+    ["Ctrl K", "Search & commands"], ["Ctrl M", "Swap model"], ["↵", "Generate (in the bar)"], ["Shift ↵", "New line"], ["1 · 2 · 3", "Image · Video · 3D"],
     ["V", "Select"], ["R", "Mark a region"], ["H / Space", "Pan"], ["I", "Add media"], ["N", "Draw blank image"],
     ["0", "Fit to screen"], ["Ctrl Z / Y", "Undo / Redo"], ["Ctrl D", "Duplicate"], ["Del", "Delete (undo-able)"],
     ["Ctrl G", "Group selection"], ["Shift A", "Focus on selection"], ["Ctrl V", "Paste image, video or link"], ["Ctrl \\", "Side panel"],
@@ -4544,11 +5591,97 @@
     $$(".kind-switch [data-kind]").forEach((button) => button.addEventListener("click", () => setKind(button.dataset.kind)));
     $("#modelButton").addEventListener("click", openModelPicker);
     $("#aspectButton").addEventListener("click", openAspectPicker);
+    $("#loraButton")?.addEventListener("click", openLoraPicker);
+    $("#comfyRefreshLorasBtn")?.addEventListener("click", () => loadComfyLoras().then(() => toast("Refreshed local LoRAs", { timeout: 1500 })));
+    $("#updateAvailableBtn")?.addEventListener("click", () => openSettings("overview"));
+    $("#updaterCheckBtn")?.addEventListener("click", () => checkAppUpdates(true));
+    $("#updaterApplyBtn")?.addEventListener("click", () => applyAppUpdate());
+    $("#updaterRestartBtn")?.addEventListener("click", () => restartAndReload());
+    $$("[data-mcp-preset]").forEach((btn) => btn.addEventListener("click", () => {
+      const kind = btn.dataset.mcpPreset;
+      const box = $("#mcpAddTarget");
+      if (!box) return;
+      if (kind === "url") box.value = "https://your-mcp-server.example/mcp";
+      else if (kind === "npx") box.value = "npx -y @your-org/image-mcp-server";
+      else if (kind === "json") box.value = '{\n  "mcpServers": {\n    "my-server": {\n      "command": "npx",\n      "args": ["-y", "your-mcp-package"]\n    }\n  }\n}';
+      box.focus();
+    }));
+    const syncCustomProtocolField = () => {
+      const pf = $("#customApiProtocolField");
+      if (pf) pf.hidden = $("#customApiKind")?.value === "writer";
+    };
+    $("#customApiKind")?.addEventListener("change", syncCustomProtocolField);
+    $$("[data-custom-preset]").forEach((btn) => btn.addEventListener("click", () => {
+      const p = btn.dataset.customPreset;
+      const details = $("#customApiDetails");
+      if (details) details.open = true;
+      const map = {
+        ollama: { kind: "writer", name: "Ollama (Local)", base: "http://127.0.0.1:11434/v1", model: "llama3.2-vision", protocol: "openai" },
+        lmstudio: { kind: "writer", name: "LM Studio", base: "http://127.0.0.1:1234/v1", model: "vision-model", protocol: "openai" },
+        openai_compat: { kind: "writer", name: "OpenAI-compatible LLM", base: "https://api.deepseek.com/v1", model: "deepseek-chat", protocol: "openai" },
+        custom_image: { kind: "image", name: "Custom Image API", base: "https://api.example.com/v1", model: "image-v1", protocol: "openai" },
+        custom_video: { kind: "video", name: "Custom Video API", base: "https://api.example.com/v1/video/generations", model: "video-v1", protocol: "generic_json" },
+      }[p];
+      if (!map) return;
+      $("#customApiKind").value = map.kind;
+      $("#customApiName").value = map.name;
+      $("#customApiBase").value = map.base;
+      $("#customApiModel").value = map.model;
+      $("#customApiProtocol").value = map.protocol;
+      syncCustomProtocolField();
+      $("#customApiBase").focus();
+    }));
+    $("#customApiForm")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const statusEl = $("#customApiStatus");
+      if (statusEl) statusEl.textContent = "Saving…";
+      try {
+        const res = await fetch("/api/custom-apis", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: $("#customApiKind").value,
+            name: $("#customApiName").value.trim(),
+            apiBase: $("#customApiBase").value.trim(),
+            model: $("#customApiModel").value.trim(),
+            protocol: $("#customApiProtocol").value,
+            apiKey: $("#customApiKey").value.trim(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not save custom API.");
+        if (statusEl) statusEl.textContent = "Saved ✓";
+        $("#customApiKey").value = "";
+        await loadHub();
+        await A?.checkProviderHealth?.();
+        toast("Custom API connected", { tone: "success", timeout: 2200 });
+      } catch (err) {
+        if (statusEl) statusEl.textContent = humanError(err.message);
+        toast("Couldn't add custom API", { tone: "error", body: humanError(err.message) });
+      }
+    });
 
-    $("#modelIdInput").addEventListener("change", () => { const entry = selectedEntry(); if (entry) store.set(`aiCanvasModelId:${entry.id}`, $("#modelIdInput").value.trim()); });
+    $("#modelIdInput").addEventListener("change", async () => {
+      const entry = selectedEntry();
+      const val = $("#modelIdInput").value.trim();
+      if (!entry) return;
+      store.set(`aiCanvasModelId:${entry.id}`, val);
+      if (entry.provider === "replicate" && val.includes("/")) {
+        try {
+          const res = await fetch(`/api/providers/replicate/schema?model=${encodeURIComponent(val)}`);
+          const data = res.ok ? await res.json() : null;
+          if (data?.params) {
+            entry.params = data.params;
+            Object.assign(entry, data.caps || {});
+            updateComposer();
+          }
+        } catch { /* keep defaults on offline error */ }
+      }
+    });
     $("#gpuChip")?.addEventListener("click", toggleGpuMenu);
     $("#studioCreateButton").addEventListener("click", () => { if (liveRuns.size) stopAllRuns(); else create(); });
     $("#previewButton").addEventListener("click", () => {
+      if (activeWriter || ui.chatBusy) { stopWriter(); return; }
       if (ui.boxAI && A.els.objectiveInput.value.trim() === ui.boxAI.text && sourcesKey(chatSources()) === ui.boxAI.refs) {
         openChat();
         return;
@@ -4576,7 +5709,11 @@
       openDrawer("chat");
     });
     $("#chatWriterButton")?.addEventListener("click", () => openWriterPicker($("#chatWriterButton")));
-    $("#chatForm").addEventListener("submit", (event) => { event.preventDefault(); sendChat($("#chatInput").value); });
+    $("#chatForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (activeWriter || ui.chatBusy) { stopWriter(); return; }
+      sendChat($("#chatInput").value);
+    });
     $("#chatInput").addEventListener("input", () => {
       const el = $("#chatInput");
       el.style.height = "auto";
@@ -4791,6 +5928,52 @@
     $("#emptyLinkButton").addEventListener("click", () => openPalette("link"));
     $("#emptyPromptButton").addEventListener("click", () => input.focus());
     $("#emptySetup").addEventListener("click", () => openSettings("connections"));
+    $("#topbarGuideButton")?.addEventListener("click", openOnboarding);
+
+    $("#setupChecklistModal")?.addEventListener("click", (event) => {
+      if (event.target.id === "setupChecklistModal" || event.target.closest("[data-action='close-setup-checklist']")) {
+        $("#setupChecklistModal").hidden = true;
+      }
+    });
+    $("#setupInstallAllBtn")?.addEventListener("click", () => installDependency("core", $("#setupInstallLog")));
+    $("#setupRecheckBtn")?.addEventListener("click", () => loadSystemDependencies().then(renderSetupChecklist));
+    $("#setupDismissBtn")?.addEventListener("click", () => {
+      store.set("aiCanvasSetupDismissed", true);
+      $("#setupChecklistModal").hidden = true;
+      if (store.get("aiCanvasOnboarded", false) !== true) openOnboarding();
+    });
+    $("#setupOpenOnboardingBtn")?.addEventListener("click", () => {
+      $("#setupChecklistModal").hidden = true;
+      openOnboarding();
+    });
+
+    $("#onboardingModal")?.addEventListener("click", (event) => {
+      if (event.target.id === "onboardingModal" || event.target.closest("[data-action='close-onboarding']")) closeOnboarding();
+    });
+    $("#onboardingDoneBtn")?.addEventListener("click", closeOnboarding);
+    $("#onboardingChecklistBtn")?.addEventListener("click", () => {
+      closeOnboarding();
+      openSetupChecklist();
+    });
+
+    $("#installMapsBtn")?.addEventListener("click", () => installDependency("maps"));
+    $("#mapsTierSelect")?.addEventListener("change", async (event) => {
+      const tier = event.target.value;
+      try {
+        const res = await fetch("/api/system/maps-tier", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tier }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not update map preset.");
+        if (sysDeps && data.mapModels) sysDeps.mapModels = data.mapModels;
+        renderMapModelsSettings();
+        toast("Map model quality preset updated", { tone: "success", timeout: 1800 });
+      } catch (error) {
+        toast("Couldn't save map preset", { tone: "error", body: humanError(error.message) });
+      }
+    });
 
     $$("#settingsSheet [data-section]").forEach((button) => button.addEventListener("click", () => showSettingsSection(button.dataset.section)));
     $("#settingsSheet").addEventListener("click", async (event) => {
@@ -5094,6 +6277,7 @@
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       if (mod && key === "k") { event.preventDefault(); event.stopPropagation(); $("#commandPalette").hidden ? openPalette() : closeSheets(); return; }
+      if (mod && key === "m") { event.preventDefault(); event.stopPropagation(); openModelPicker(); return; }
       if (mod && key === ",") { event.preventDefault(); openSettings("overview"); return; }
       if (mod && event.key === "Enter") { event.preventDefault(); create(); return; }
       if (mod && event.key === "\\") { event.preventDefault(); toggleDrawer(); return; }
@@ -5181,15 +6365,27 @@
     loadHub();
     loadSkills();
     loadComfy();
+    setTimeout(() => checkAppUpdates(false), 3500);
+    loadSystemDependencies().then((deps) => {
+      if (!deps) return;
+      const missingReq = (deps.readiness?.missingRequired || []).length > 0;
+      const dismissed = store.get("aiCanvasSetupDismissed", false) === true;
+      if (missingReq || (deps.readiness?.needsSetup && !dismissed)) {
+        openSetupChecklist();
+      } else if (store.get("aiCanvasOnboarded", false) !== true) {
+        openOnboarding();
+      }
+    });
     setInterval(() => { syncProjectRuns(); updateComposer(); }, 500);
     requestAnimationFrame(selectionBarFrame);
     pollAgent();
-    window.AICanvasRuns = { list: () => historyRuns().map((run) => ({ ...run })), recipeFor, estimate: estimateCost, quote,
+    window.AICanvasRuns = { list: () => historyRuns().map((run) => ({ ...run })), recipeFor, estimate: estimateCost, pickerPrice: (entry) => pickerPriceInfo(entry).text, quote,
       begin: runBegin, end: runEnd, stop: stopRun, stopAll: stopAllRuns, active: () => liveRuns.size, has: (id) => liveRuns.has(id), stoppedError };
     window.AICanvasStudio = { create, writePrompt, openSettings, openPalette, toast, loadHub, openDrawer,
+      promptInstallService, openSetupChecklist, openOnboarding,
       // used by node mode
-      catalogFor, isAvailable, autoEntry, currentModel, writerReady, writerName, writerGlyph, humanError, compactImage, placeMedia,
-      kindLabel: KIND_LABEL, connectionName, comfyWorkflows: () => ui.comfy?.workflows || [], loadComfy };
+      catalogFor, isAvailable, autoEntry, currentModel, prettyModelName, writerReady, writerName, writerGlyph, humanError, compactImage, placeMedia,
+      kindLabel: KIND_LABEL, connectionName, comfyWorkflows: () => ui.comfy?.workflows || [], comfyLoras: () => ui.comfyLoras || [], getComfyLoras: () => ui.selectedComfyLoras || [], loadComfy };
     window.dispatchEvent(new Event("aicanvas:studio-ready"));
   }
   if (window.AICanvas) boot(); else window.addEventListener("aicanvas:ready", boot, { once: true });

@@ -1,0 +1,149 @@
+{
+  "version": "2026.12",
+  "tiers": {
+    "auto": "Auto (Best GPU when available, fast CPU otherwise)",
+    "gpu": "Studio GPU (Highest accuracy weights)",
+    "cpu": "Fast CPU (Lightweight weights)"
+  },
+  "maps": {
+    "depth": {
+      "label": "Depth Map",
+      "cpu": {
+        "repo": "depth-anything/Depth-Anything-V2-Small-hf",
+        "label": "Depth Anything V2 Small",
+        "sizeMb": 99
+      },
+      "gpu": {
+        "repo": "depth-anything/Depth-Anything-V2-Large-hf",
+        "label": "Depth Anything V2 Large (SOTA)",
+        "sizeMb": 1340
+      },
+      "comfyAux": [
+        "DepthAnythingV2Preprocessor",
+        "DepthAnythingPreprocessor",
+        "Metric3D-DepthMapPreprocessor",
+        "Zoe-DepthMapPreprocessor"
+      ]
+    },
+    "pose": {
+      "label": "Human Pose",
+      "cpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "OpenPose (Body + Hand + Face)",
+        "sizeMb": 210
+      },
+      "gpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "OpenPose Full (or ComfyUI DWPose)",
+        "sizeMb": 210
+      },
+      "comfyAux": [
+        "DWPreprocessor",
+        "OpenposePreprocessor"
+      ]
+    },
+    "lineart": {
+      "label": "Line Art",
+      "cpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "Lineart Detector",
+        "sizeMb": 185
+      },
+      "gpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "Lineart Detector (or ComfyUI Anyline)",
+        "sizeMb": 185
+      },
+      "comfyAux": [
+        "AnylineArtPreprocessor_aux",
+        "LineArtPreprocessor",
+        "LineartStandardPreprocessor"
+      ]
+    },
+    "softedge": {
+      "label": "Soft Edge",
+      "cpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "HED Soft Edge",
+        "sizeMb": 58
+      },
+      "gpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "HED Soft Edge (or ComfyUI TEED)",
+        "sizeMb": 58
+      },
+      "comfyAux": [
+        "TEEDPreprocessor",
+        "PiDiNetPreprocessor",
+        "HEDPreprocessor"
+      ]
+    },
+    "normal": {
+      "label": "Normal Map",
+      "cpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "Normal BAE",
+        "sizeMb": 290
+      },
+      "gpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "Normal BAE (or ComfyUI DSINE)",
+        "sizeMb": 290
+      },
+      "comfyAux": [
+        "DSINE-NormalMapPreprocessor",
+        "Metric3D-NormalMapPreprocessor",
+        "BAE-NormalMapPreprocessor"
+      ]
+    },
+    "canny": {
+      "label": "Canny Outline",
+      "cpu": {
+        "repo": "builtin/opencv-sobel-canny",
+        "label": "Adaptive OpenCV Canny (Built-in)",
+        "sizeMb": 0
+      },
+      "gpu": {
+        "repo": "builtin/opencv-sobel-canny",
+        "label": "Adaptive OpenCV Canny (Built-in)",
+        "sizeMb": 0
+      },
+      "comfyAux": [
+        "CannyEdgePreprocessor"
+      ]
+    },
+    "scribble": {
+      "label": "Scribble",
+      "cpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "HED Scribble",
+        "sizeMb": 58
+      },
+      "gpu": {
+        "repo": "lllyasviel/Annotators",
+        "label": "HED Scribble (or ComfyUI XDoG)",
+        "sizeMb": 58
+      },
+      "comfyAux": [
+        "Scribble_XDoG_Preprocessor",
+        "FakeScribblePreprocessor"
+      ]
+    },
+    "animal_pose": {
+      "label": "Animal Pose",
+      "cpu": {
+        "repo": "comfyui/AnimalPosePreprocessor",
+        "label": "ComfyUI AnimalPosePreprocessor",
+        "sizeMb": 0
+      },
+      "gpu": {
+        "repo": "comfyui/AnimalPosePreprocessor",
+        "label": "ComfyUI AnimalPosePreprocessor",
+        "sizeMb": 0
+      },
+      "comfyAux": [
+        "AnimalPosePreprocessor"
+      ]
+    }
+  }
+}

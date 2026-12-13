@@ -149,10 +149,9 @@ def build_prompt(payload: dict[str, Any], system_instructions: str, schema: dict
     ) if part)
 
 
-def run(command: list[str], prompt: str | None, cwd: Path, name: str) -> subprocess.CompletedProcess:
+def run(command: list[str], prompt: str | None, cwd: Path, name: str, draft_id: str = "") -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(command, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              cwd=str(cwd), timeout=TIMEOUT_SECONDS, env=claude_cli.child_env())
+        return claude_cli.run_cancellable(command, prompt, str(cwd), TIMEOUT_SECONDS, claude_cli.child_env(), draft_id=draft_id)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"{name} took too long to answer. Try again with fewer references.") from error
     except OSError as error:
@@ -176,9 +175,9 @@ def finish(parsed: dict[str, Any], name: str, model: str, session: str | None) -
 
 
 def write_prompt(app_id: str, payload: dict[str, Any], system_instructions: str, schema: dict[str, Any],
-                 custom_command: str = "") -> dict[str, Any]:
+                 custom_command: str = "", draft_id: str = "") -> dict[str, Any]:
     if app_id == "claude_cli":
-        return claude_cli.write_prompt(payload, system_instructions, schema)
+        return claude_cli.write_prompt(payload, system_instructions, schema, draft_id=draft_id)
     app = APPS[app_id]
     path = find(app_id, custom_command)
     if not path:
@@ -202,7 +201,7 @@ def write_prompt(app_id: str, payload: dict[str, Any], system_instructions: str,
             command = [str(path), "exec", *options]
             if SESSION_PATTERN.fullmatch(session):
                 command += ["resume", session]
-            completed = run(command + ["-"], prompt, workspace(), app["name"])
+            completed = run(command + ["-"], prompt, workspace(), app["name"], draft_id=draft_id)
             thread, answer = None, ""
             for line in completed.stdout.splitlines():
                 try:
@@ -226,7 +225,7 @@ def write_prompt(app_id: str, payload: dict[str, Any], system_instructions: str,
             command = [str(path), "--output-format", "json", "--approval-mode", "plan"]
             if model != "default":
                 command += ["-m", model]
-            completed = run(command + ["-p", " "], prompt, workspace(), app["name"])
+            completed = run(command + ["-p", " "], prompt, workspace(), app["name"], draft_id=draft_id)
             try:
                 envelope = json.loads(completed.stdout)
             except json.JSONDecodeError:
@@ -237,7 +236,7 @@ def write_prompt(app_id: str, payload: dict[str, Any], system_instructions: str,
 
         # Custom command: the whole prompt on stdin, the answer (JSON or plain text) on stdout.
         prompt = build_prompt(payload, system_instructions, schema, notes, "")
-        completed = run(split_command(custom_command), prompt, workspace(), app["name"])
+        completed = run(split_command(custom_command), prompt, workspace(), app["name"], draft_id=draft_id)
         if completed.returncode != 0 and not completed.stdout.strip():
             raise RuntimeError(friendly_error("Your command", completed.stderr, ""))
         text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", completed.stdout)

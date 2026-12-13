@@ -10,6 +10,10 @@ __pycache__/
 .env
 .env.*
 settings.json
+comfy_config.json
+ui-state.json
+*credentials*.json
+*.secret
 AI Canvas Projects/
 projects/
 media/
@@ -29,6 +33,7 @@ migration-bundles/
 
 # Local-only tooling and scratch
 .tmp-*
+demo/film/node_modules/
 server-*.log
 *.err.log
 .DS_Store

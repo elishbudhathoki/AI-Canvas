@@ -49,7 +49,6 @@
         <nav class="project-tabs-shell" aria-label="Open projects">
           <div id="projectTabs" class="project-tabs"></div>
           <button id="topCreateProjectButton" class="project-tab-action" type="button" title="New or open project" aria-label="New or open project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-          <span id="saveText" class="save-state">Not saved yet</span>
         </nav>
 
         <div class="topbar-actions">
@@ -59,6 +58,8 @@
           <button id="openProjectsButton" class="top-icon" type="button" title="All projects" aria-label="All projects"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z"/><path d="M3.5 7.5V5.7A1.7 1.7 0 0 1 5.2 4h4.1l2 2h7.5a1.7 1.7 0 0 1 1.7 1.7v1.8"/></svg></button>
           <button id="commandPaletteButton" class="top-icon" type="button" title="Search and commands (Ctrl+K)" aria-label="Search and commands"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
           <button id="gpuChip" class="gpu-chip" type="button" hidden aria-haspopup="menu" title="Local ComfyUI is running"><i class="gpu-dot"></i><span>Local GPU</span></button>
+          <button id="updateAvailableBtn" class="update-pill" type="button" hidden title="New GitHub update available">↑ Update</button>
+          <button id="topbarGuideButton" class="top-icon" type="button" title="Quickstart guide &amp; setup checklist" aria-label="Quickstart guide and setup checklist"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.5a2.5 2.5 0 0 1 4.8.8c0 1.6-2.4 2.1-2.4 3.5"/><path d="M12 17.2h.01"/></svg></button>
           <button id="toolbarSettingsButton" class="top-icon" type="button" title="Settings (Ctrl+,)" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.4 1a8 8 0 0 0-1.7-1L14.5 3h-5l-.4 3.1a8 8 0 0 0-1.7 1L5 6.1 3 9.5 5 11a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.4-1a8 8 0 0 0 1.7 1l.4 3.1h5l.4-3.1a8 8 0 0 0 1.7-1l2.4 1 2-3.4-2-1.5a7 7 0 0 0 .1-1Z"/></svg></button>
         </div>
       </header>
@@ -110,10 +111,11 @@
               <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
             </button>
             <div class="dock-meta-cluster" role="group" aria-label="Generation settings">
-              <button id="modelButton" class="dock-pill model-pill" type="button" aria-haspopup="dialog"><span id="modelAvatar" class="model-avatar" aria-hidden="true">A</span><span id="modelButtonLabel">Auto</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
+              <button id="modelButton" class="dock-pill model-pill" type="button" aria-haspopup="dialog" title="Choose or swap model (Ctrl+M)"><span id="modelAvatar" class="model-avatar" aria-hidden="true">A</span><span id="modelButtonLabel">Auto</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
               <input id="modelIdInput" class="dock-model-id" type="text" placeholder="owner/model" spellcheck="false" autocomplete="off" hidden aria-label="Model ID" />
               <span class="cluster-sep" aria-hidden="true"></span>
               <button id="aspectButton" class="dock-pill aspect-pill" type="button" aria-haspopup="dialog" title="Generation settings"><span id="aspectGlyph" class="aspect-glyph" aria-hidden="true"></span><span id="aspectButtonLabel">Auto</span></button>
+              <button id="loraButton" class="dock-pill lora-pill" type="button" aria-haspopup="dialog" hidden title="Local ComfyUI LoRAs"><span id="loraButtonLabel">LoRA</span><span id="loraCountBadge" class="lora-badge" hidden>0</span></button>
               <span class="cluster-sep" aria-hidden="true"></span>
               <button id="countButton" class="dock-pill count-pill" type="button" hidden tabindex="-1" aria-hidden="true">×1</button>
             </div>
@@ -316,6 +318,7 @@
 
       <footer class="statusbar">
         <span id="statusText" class="status-text">Ready</span>
+        <span id="saveText" class="save-state">Saved locally</span>
         <span id="zoomText" class="zoom-chip" title="Zoom · 0 fits everything">100%</span>
       </footer>
 
@@ -332,6 +335,7 @@
             <button type="button" data-section="mcp"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7M8.3 13l7.4 4"/></svg><span>MCP servers</span><i class="nav-dot" data-nav-dot="mcp" hidden></i></button>
             <div class="sheet-nav-group">Workspace</div>
             <button type="button" data-section="skills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5L19 8v11.5H5z"/><path d="M15 4.5V8h4M8.5 12h7M8.5 15.5h5"/></svg><span>Skills</span><i class="nav-dot" data-nav-dot="skills" hidden></i></button>
+            <button type="button" data-section="maps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l5-2 6 2 5-2v12l-5 2-6-2-5 2V7z"/><path d="M9 5v12M15 7v12"/></svg><span>Map models</span><i class="nav-dot" data-nav-dot="maps" hidden></i></button>
             <button type="button" data-section="storage"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></svg><span>Storage</span><i class="nav-dot" data-nav-dot="storage" hidden></i></button>
             <button type="button" data-section="writer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg><span>Advanced</span><i class="nav-dot" data-nav-dot="writer" hidden></i></button>
 
@@ -359,23 +363,47 @@
                 <label class="setting-toggle"><input id="copyPromptOnExportInput" type="checkbox" checked /><span><strong>Copy prompt after export</strong><small>Put the prompt on the clipboard.</small></span></label>
                 <label class="setting-toggle"><input id="openFolderOnExportInput" type="checkbox" checked /><span><strong>Open the folder after export</strong><small>Reveal the timestamped package.</small></span></label>
               </div>
+              <h3>App updates</h3>
+              <div id="updaterCard" class="comfy-status-card updater-card">
+                <div class="comfy-status-meta">
+                  <span id="updaterDot" class="hub-dot"></span>
+                  <div>
+                    <strong id="updaterTitle">Checking version…</strong>
+                    <small id="updaterSub">GitHub release updater</small>
+                  </div>
+                </div>
+                <div class="comfy-status-actions">
+                  <button id="updaterCheckBtn" class="button secondary small" type="button">Check updates</button>
+                  <button id="updaterApplyBtn" class="button primary small" type="button" hidden>Update now</button>
+                  <button id="updaterRestartBtn" class="button primary small" type="button" hidden>Restart &amp; Reload</button>
+                </div>
+              </div>
+              <pre id="updaterLog" class="setup-install-log" hidden></pre>
             </section>
 
             <section data-panel="mcp" hidden>
               <h2>MCP servers</h2>
-              <p class="sheet-lede">Tools from MCP servers.</p>
+              <p class="sheet-lede">Connect any tool server by URL, stdio command, or Claude / Cursor JSON snippet.</p>
               <div id="mcpList" class="connection-list"></div>
               <form id="mcpAddForm" class="mcp-add">
-                <input id="mcpAddTarget" type="text" placeholder="MCP address (https://…) or a command (npx some-mcp-server)" spellcheck="false" autocomplete="off" aria-label="MCP address or command" />
-                <input id="mcpAddName" type="text" placeholder="Name (optional)" autocomplete="off" aria-label="Connection name" />
-                <button class="button primary" type="submit">Connect</button>
-                <details class="mcp-token"><summary>Have an access token instead of signing in?</summary><input id="mcpAddToken" type="password" placeholder="Paste the token" autocomplete="off" aria-label="Access token" /></details>
+                <textarea id="mcpAddTarget" rows="2" placeholder="Paste an MCP URL (https://…), command (npx …), or {&quot;mcpServers&quot;: {…}} JSON…" spellcheck="false" autocomplete="off" aria-label="MCP URL, command, or JSON snippet"></textarea>
+                <div class="mcp-preset-row">
+                  <span class="muted">Quick fill:</span>
+                  <button type="button" class="chip-btn" data-mcp-preset="url">Remote URL</button>
+                  <button type="button" class="chip-btn" data-mcp-preset="npx">NPX Command</button>
+                  <button type="button" class="chip-btn" data-mcp-preset="json">mcpServers JSON</button>
+                </div>
+                <div class="mcp-add-row">
+                  <input id="mcpAddName" type="text" placeholder="Display name (optional)" autocomplete="off" aria-label="Connection name" />
+                  <button class="button primary" type="submit">Connect</button>
+                </div>
+                <details class="mcp-token"><summary>Have a Bearer / access token instead of OAuth?</summary><input id="mcpAddToken" type="password" placeholder="Paste token (auto-read from Authorization header in JSON)" autocomplete="off" aria-label="Access token" /></details>
               </form>
             </section>
 
             <section data-panel="connections" hidden>
               <h2>Cloud &amp; API keys</h2>
-              <p class="sheet-lede">Paste a key. Stored securely.</p>
+              <p class="sheet-lede">Paste a key or connect any unlisted REST / OpenAI-compatible API.</p>
               <h3>Add a connection</h3>
               <form id="quickKeyForm" class="quick-key">
                 <input id="quickKeyInput" type="password" placeholder="Paste an API key (VidLab, Gemini, OpenAI, Claude…)" autocomplete="off" spellcheck="false" aria-label="API key" />
@@ -383,6 +411,56 @@
               </form>
               <p id="quickKeyStatus" class="quick-key-status" role="status" aria-live="polite"></p>
               <div id="universalCard"></div>
+
+              <details id="customApiDetails" class="custom-api-card">
+                <summary><strong>+ Add any unlisted or local API</strong><small>Ollama, LM Studio, DeepSeek, custom image/video REST endpoints</small></summary>
+                <div class="custom-api-presets">
+                  <button type="button" class="chip-btn" data-custom-preset="ollama">Ollama (Local)</button>
+                  <button type="button" class="chip-btn" data-custom-preset="lmstudio">LM Studio (Local)</button>
+                  <button type="button" class="chip-btn" data-custom-preset="openai_compat">OpenAI-compatible LLM</button>
+                  <button type="button" class="chip-btn" data-custom-preset="custom_image">Custom Image API</button>
+                  <button type="button" class="chip-btn" data-custom-preset="custom_video">Custom Video API</button>
+                </div>
+                <form id="customApiForm" class="custom-api-form">
+                  <div class="comfy-grid-2">
+                    <label class="comfy-field"><span>Role</span>
+                      <select id="customApiKind">
+                        <option value="image">Image generator</option>
+                        <option value="video">Video generator</option>
+                        <option value="writer">Prompt writer (LLM)</option>
+                      </select>
+                    </label>
+                    <label class="comfy-field"><span>Display name</span>
+                      <input id="customApiName" type="text" placeholder="e.g. Local Flux or My Endpoint" maxlength="60" required />
+                    </label>
+                  </div>
+                  <div class="comfy-grid-2">
+                    <label class="comfy-field"><span>Base URL or Endpoint</span>
+                      <input id="customApiBase" type="url" placeholder="http://127.0.0.1:11434/v1 or https://…" spellcheck="false" required />
+                    </label>
+                    <label class="comfy-field"><span>Model ID <small>(optional)</small></span>
+                      <input id="customApiModel" type="text" placeholder="e.g. llama3.2-vision or custom-v1" spellcheck="false" />
+                    </label>
+                  </div>
+                  <div class="comfy-grid-2">
+                    <label class="comfy-field" id="customApiProtocolField"><span>API format</span>
+                      <select id="customApiProtocol">
+                        <option value="openai">OpenAI compatible (/images/generations)</option>
+                        <option value="generic_json">Direct JSON POST ({prompt, model})</option>
+                      </select>
+                    </label>
+                    <label class="comfy-field"><span>API key <small>(optional for localhost)</small></span>
+                      <input id="customApiKey" type="password" placeholder="Optional for local endpoints" autocomplete="off" spellcheck="false" />
+                    </label>
+                  </div>
+                  <div class="comfy-config-foot">
+                    <small id="customApiStatus" class="muted"></small>
+                    <button class="button primary small" type="submit">Save &amp; Connect</button>
+                  </div>
+                </form>
+                <div id="customApiList" class="connection-list"></div>
+              </details>
+
               <h3>Services</h3>
               <div id="personalConnections" class="connection-list"></div>
               <h3>Add-ons</h3>
@@ -583,9 +661,109 @@
               </form>
 
               <div id="comfyWorkflowList" class="comfy-workflow-list"></div>
+              <div class="setup-section-head" style="margin-top:18px">
+                <h3>Local LoRAs</h3>
+                <button id="comfyRefreshLorasBtn" class="text-button" type="button">Refresh</button>
+              </div>
+              <p class="sheet-note">Scanned from <code>models/loras</code> or your running ComfyUI server. Toggle them from the <strong>LoRA</strong> pill in the prompt bar.</p>
+              <div id="comfyLorasList" class="comfy-loras-list"></div>
+            </section>
+
+            <section data-panel="maps" hidden>
+              <h2>Map models</h2>
+              <p class="sheet-lede">Local Depth, Pose, Line Art, and Edge processors.</p>
+              <div id="mapModelsStatusCard" class="comfy-status-card">
+                <div class="comfy-status-meta">
+                  <span id="mapModelsDot" class="hub-dot"></span>
+                  <div>
+                    <strong id="mapModelsTitle">Checking map processors…</strong>
+                    <small id="mapModelsSub">Detecting GPU / CPU and local weights</small>
+                  </div>
+                </div>
+                <div class="comfy-status-actions">
+                  <button id="installMapsBtn" class="button primary small" type="button" hidden>Install Learned Maps</button>
+                </div>
+              </div>
+              <div class="defaults-card" style="margin-top:14px">
+                <div class="defaults-grid">
+                  <label><span>Quality preset</span>
+                    <select id="mapsTierSelect">
+                      <option value="auto">Auto (Studio GPU when available, Fast CPU otherwise)</option>
+                      <option value="gpu">Studio GPU (Depth Anything V2 Large · SOTA)</option>
+                      <option value="cpu">Fast CPU (Lightweight weights)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+              <p class="sheet-note">When ComfyUI is running with <code>comfyui_controlnet_aux</code>, AI Canvas also detects installed SOTA nodes (DWPose, Anyline, TEED, DSINE) automatically.</p>
+              <div id="mapModelsList" class="connection-list"></div>
             </section>
 
 
+          </div>
+        </div>
+      </section>
+
+      <section id="setupChecklistModal" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="setupChecklistTitle">
+        <div class="sheet-card setup-card">
+          <div class="sheet-body setup-body">
+            <button class="sheet-close" type="button" data-action="close-setup-checklist" aria-label="Close setup checklist">×</button>
+            <h2 id="setupChecklistTitle">Setup Checklist</h2>
+            <p class="sheet-lede">Verify local services and connect at least one prompt writer &amp; image generator.</p>
+            <div class="setup-section-head">
+              <h3>1 · Local Services</h3>
+              <button id="setupInstallAllBtn" class="button primary small" type="button" hidden>Install all missing</button>
+            </div>
+            <div id="setupServicesList" class="connection-list"></div>
+            <pre id="setupInstallLog" class="setup-install-log" hidden></pre>
+            <div class="setup-section-head" style="margin-top:18px">
+              <h3>2 · AI Prompt Writer &amp; Image Generator</h3>
+              <span class="muted" style="font-size:12px">At least one of each recommended</span>
+            </div>
+            <div id="setupAiReadinessList" class="connection-list"></div>
+            <div class="setup-foot">
+              <button id="setupDismissBtn" class="button ghost small" type="button">Skip for now</button>
+              <div style="display:flex;gap:8px">
+                <button id="setupRecheckBtn" class="button secondary small" type="button">Recheck</button>
+                <button id="setupOpenOnboardingBtn" class="button primary small" type="button">Quickstart Guide →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="onboardingModal" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+        <div class="sheet-card setup-card">
+          <div class="sheet-body setup-body">
+            <button class="sheet-close" type="button" data-action="close-onboarding" aria-label="Close quickstart guide">×</button>
+            <h2 id="onboardingTitle">Welcome to AI Canvas</h2>
+            <p class="sheet-lede">One local studio from raw references to finished shots &amp; node workflows.</p>
+            <div class="onboard-grid">
+              <div class="onboard-step">
+                <span class="onboard-num">1</span>
+                <strong>Drop or paste any link</strong>
+                <p>Press <kbd>Ctrl+K</kbd> or paste Instagram, Pinterest, TikTok, or YouTube URLs straight onto your board.</p>
+              </div>
+              <div class="onboard-step">
+                <span class="onboard-num">2</span>
+                <strong>Mark regions &amp; extract frames</strong>
+                <p>Press <kbd>R</kbd> to box what matters and add notes, trim clips in Video Studio, or pull Depth/Canny maps in 1 click.</p>
+              </div>
+              <div class="onboard-step">
+                <span class="onboard-num">3</span>
+                <strong>Write prompts with your own AI</strong>
+                <p>Click <strong>Get prompt</strong> — Claude, Codex, or Gemini uses your Skills to draft structured multi-parameter prompts with $0 extra API cost.</p>
+              </div>
+              <div class="onboard-step">
+                <span class="onboard-num">4</span>
+                <strong>Generate &amp; switch to Nodes</strong>
+                <p>Run any connected cloud model, MCP server, or local ComfyUI workflow — or switch to <strong>Nodes</strong> in the topbar for repeatable graphs.</p>
+              </div>
+            </div>
+            <div class="setup-foot">
+              <button id="onboardingChecklistBtn" class="button secondary small" type="button">Open Setup Checklist</button>
+              <button id="onboardingDoneBtn" class="button primary small" type="button">Start creating →</button>
+            </div>
           </div>
         </div>
       </section>

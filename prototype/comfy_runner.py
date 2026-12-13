@@ -248,6 +248,12 @@ class ComfyUIManager:
                 self._log_handle = None
         return self.status()
 
+    def list_loras(self) -> list[str]:
+        with self._lock:
+            url = str(self._config.get("serverUrl") or DEFAULT_URL)
+            install_dir = str(self._config.get("installDir") or "")
+        return list_loras(url, install_dir)
+
     def free_vram(self) -> dict[str, Any]:
         url = comfy_maps.server_url(str(self._config.get("serverUrl") or DEFAULT_URL))
         comfy_maps._request(
@@ -361,6 +367,47 @@ def list_checkpoints(base_url: str) -> list[str]:
         return [str(name) for name in options if isinstance(name, str)]
     except (KeyError, IndexError, TypeError, ValueError, RuntimeError, OSError):
         return []
+
+
+LORA_SUFFIXES = {".safetensors", ".pt", ".ckpt", ".bin"}
+
+
+def list_loras(base_url: str, install_dir: str = "") -> list[str]:
+    """Discover local ComfyUI LoRAs from the running server or <install_dir>/models/loras."""
+    seen: dict[str, str] = {}
+    if base_url:
+        try:
+            info = json.loads(comfy_maps._request(comfy_maps.server_url(base_url), "/object_info/LoraLoader", timeout=4, limit=4 * 1024 * 1024))
+            options = info["LoraLoader"]["input"]["required"]["lora_name"][0]
+            for item in options:
+                if isinstance(item, str) and item.strip():
+                    clean = item.strip()
+                    seen.setdefault(clean.lower(), clean)
+        except (KeyError, IndexError, TypeError, ValueError, RuntimeError, OSError):
+            pass
+
+    if not seen and install_dir:
+        loras_root = Path(install_dir) / "models" / "loras"
+        try:
+            if loras_root.is_dir():
+                root_resolved = loras_root.resolve()
+                for entry in loras_root.rglob("*"):
+                    if not entry.is_file() or entry.suffix.lower() not in LORA_SUFFIXES:
+                        continue
+                    try:
+                        rel = entry.resolve().relative_to(root_resolved)
+                    except (OSError, ValueError):
+                        continue
+                    if len(rel.parts) > 4:
+                        continue
+                    posix = rel.as_posix()
+                    seen.setdefault(posix.lower(), posix)
+                    if len(seen) >= 300:
+                        break
+        except OSError:
+            pass
+
+    return sorted(seen.values(), key=str.casefold)[:300]
 
 
 def _native_size(checkpoint: str) -> int:

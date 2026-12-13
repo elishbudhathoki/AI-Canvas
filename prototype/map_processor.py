@@ -7,15 +7,89 @@ published weights on first use and then use the local Hugging Face cache.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import io
+import json
 import threading
+from pathlib import Path
 from typing import Any
 
 MAP_TYPES = ("canny", "lineart", "depth", "pose", "softedge", "normal", "scribble", "animal_pose")
 MODEL_REPOSITORY = "lllyasviel/Annotators"
 DEPTH_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
+REGISTRY_FILE = Path(__file__).resolve().with_name("map_models.json")
+QUALITY_TIERS = ("auto", "gpu", "cpu")
 _detectors: dict[str, Any] = {}
 _model_lock = threading.RLock()
+_quality_tier = "auto"
+_cached_device: str | None = None
+
+
+def load_map_registry() -> dict[str, Any]:
+    if REGISTRY_FILE.is_file():
+        try:
+            data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("maps"), dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {"version": "fallback", "tiers": {"auto": "Auto", "gpu": "Studio GPU", "cpu": "Fast CPU"}, "maps": {}}
+
+
+def detect_device() -> str:
+    global _cached_device
+    if _cached_device is not None:
+        return _cached_device
+    if importlib.util.find_spec("torch") is None:
+        _cached_device = "cpu"
+        return _cached_device
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            _cached_device = "cuda"
+        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            _cached_device = "mps"
+        else:
+            _cached_device = "cpu"
+    except Exception:  # noqa: BLE001 - optional torch dependency
+        _cached_device = "cpu"
+    return _cached_device
+
+
+def get_quality_tier() -> str:
+    return _quality_tier
+
+
+def set_quality_tier(tier: str) -> str:
+    global _quality_tier
+    cleaned = str(tier or "auto").strip().lower()
+    if cleaned not in QUALITY_TIERS:
+        raise ValueError("Choose Auto, Studio GPU, or Fast CPU for map quality.")
+    _quality_tier = cleaned
+    return _quality_tier
+
+
+def _effective_tier(quality: str | None = None) -> tuple[str, str]:
+    configured = str(quality or _quality_tier or "auto").strip().lower()
+    if configured not in QUALITY_TIERS:
+        configured = "auto"
+    device = detect_device()
+    if configured == "gpu":
+        return "gpu", device
+    if configured == "cpu":
+        return "cpu", "cpu"
+    return ("gpu" if device in {"cuda", "mps"} else "cpu"), device
+
+
+def _depth_repo_for_tier(effective: str) -> str:
+    registry = load_map_registry().get("maps") or {}
+    entry = registry.get("depth") if isinstance(registry, dict) else None
+    if isinstance(entry, dict):
+        spec = entry.get(effective)
+        if isinstance(spec, dict) and isinstance(spec.get("repo"), str) and spec["repo"]:
+            return spec["repo"]
+    return "depth-anything/Depth-Anything-V2-Large-hf" if effective == "gpu" else DEPTH_MODEL
 
 
 def _detector(kind: str) -> Any:
@@ -44,7 +118,7 @@ def _detector(kind: str) -> Any:
         return _detectors[kind]
 
 
-def _depth_map(source: Any) -> Any:
+def _depth_map(source: Any, quality: str | None = None) -> Any:
     try:
         import numpy as np
         import torch
@@ -52,19 +126,31 @@ def _depth_map(source: Any) -> Any:
         from transformers import AutoImageProcessor, AutoModelForDepthEstimation
     except ImportError as error:
         raise RuntimeError("Install requirements-maps.txt to enable detailed depth maps.") from error
+    effective, device = _effective_tier(quality)
+    repo = _depth_repo_for_tier(effective)
+    run_device = device if effective == "gpu" and device in {"cuda", "mps"} else "cpu"
+    cache_key = f"depth:{repo}:{run_device}"
     with _model_lock:
-        if "depth-v2" not in _detectors:
+        if cache_key not in _detectors:
             try:
-                processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL, local_files_only=True)
-                model = AutoModelForDepthEstimation.from_pretrained(DEPTH_MODEL, local_files_only=True).eval()
+                processor = AutoImageProcessor.from_pretrained(repo, local_files_only=True)
+                model = AutoModelForDepthEstimation.from_pretrained(repo, local_files_only=True).eval()
             except OSError:
-                processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL)
-                model = AutoModelForDepthEstimation.from_pretrained(DEPTH_MODEL).eval()
-            _detectors["depth-v2"] = (processor, model)
-        processor, model = _detectors["depth-v2"]
+                processor = AutoImageProcessor.from_pretrained(repo)
+                model = AutoModelForDepthEstimation.from_pretrained(repo).eval()
+            if run_device != "cpu":
+                try:
+                    model = model.to(run_device)
+                except Exception:  # noqa: BLE001 - safe CPU fallback
+                    run_device = "cpu"
+            _detectors[cache_key] = (processor, model, run_device)
+        processor, model, actual_device = _detectors[cache_key]
         working = source.copy()
-        working.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-        inputs = processor(images=working, size={"height": 644, "width": 644}, return_tensors="pt")
+        working.thumbnail((1280 if effective == "gpu" else 1024, 1280 if effective == "gpu" else 1024), Image.Resampling.LANCZOS)
+        infer_size = 784 if effective == "gpu" else 644
+        inputs = processor(images=working, size={"height": infer_size, "width": infer_size}, return_tensors="pt")
+        if actual_device != "cpu":
+            inputs = {k: (v.to(actual_device) if hasattr(v, "to") else v) for k, v in inputs.items()}
         with torch.inference_mode():
             outputs = model(**inputs)
             depth = processor.post_process_depth_estimation(
@@ -77,7 +163,68 @@ def _depth_map(source: Any) -> Any:
         return preview, raw
 
 
-def generate_maps(source_bytes: bytes, requested: list[str]) -> dict[str, Any]:
+def _is_repo_cached(repo_id: str) -> bool:
+    if not repo_id or repo_id.startswith(("builtin/", "comfyui/")):
+        return repo_id.startswith("builtin/")
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        for fname in ("config.json", "model.safetensors", "pytorch_model.bin", "ControlNet/annotator/ckpts"):
+            if try_to_load_from_cache(repo_id, fname):
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    hf_home = Path.home() / ".cache" / "huggingface" / "hub" / f"models--{repo_id.replace('/', '--')}"
+    return hf_home.is_dir() and any(hf_home.rglob("*.bin") or []) or (hf_home / "snapshots").is_dir()
+
+
+def get_map_models_status(comfy_url: str = "") -> dict[str, Any]:
+    registry = load_map_registry()
+    effective, device = _effective_tier(_quality_tier)
+    deps = {
+        name: importlib.util.find_spec(mod) is not None
+        for name, mod in (("cv2", "cv2"), ("torch", "torch"), ("transformers", "transformers"), ("controlnet_aux", "controlnet_aux"))
+    }
+    comfy_aux: list[str] = []
+    if comfy_url:
+        try:
+            import comfy_maps
+
+            comfy_aux = comfy_maps.detect_aux_preprocessors(comfy_url)
+        except Exception:  # noqa: BLE001
+            comfy_aux = []
+    comfy_set = set(comfy_aux)
+    maps_meta: dict[str, Any] = {}
+    for kind in MAP_TYPES:
+        entry = (registry.get("maps") or {}).get(kind) or {}
+        spec = entry.get(effective) or entry.get("cpu") or {}
+        repo = str(spec.get("repo") or "")
+        aux_candidates = [str(x) for x in (entry.get("comfyAux") or [])]
+        matched_aux = [c for c in aux_candidates if c in comfy_set]
+        maps_meta[kind] = {
+            "id": kind,
+            "label": entry.get("label") or kind,
+            "activeLabel": spec.get("label") or kind,
+            "repo": repo,
+            "sizeMb": spec.get("sizeMb", 0),
+            "cached": bool(_is_repo_cached(repo)),
+            "comfyAuxRecommended": aux_candidates,
+            "comfyAuxInstalled": matched_aux,
+        }
+    return {
+        "version": registry.get("version") or "2026.12",
+        "device": device,
+        "configuredTier": _quality_tier,
+        "effectiveTier": effective,
+        "tiers": registry.get("tiers") or {},
+        "learnedInstalled": bool(deps["torch"] and deps["transformers"] and deps["controlnet_aux"]),
+        "deps": deps,
+        "comfyAuxDetected": comfy_aux,
+        "maps": maps_meta,
+    }
+
+
+def generate_maps(source_bytes: bytes, requested: list[str], quality: str | None = None) -> dict[str, Any]:
     if not source_bytes or len(source_bytes) > 24 * 1024 * 1024:
         raise ValueError("Choose an image smaller than 24 MB.")
     kinds = list(dict.fromkeys(requested))
@@ -121,7 +268,7 @@ def generate_maps(source_bytes: bytes, requested: list[str]) -> dict[str, Any]:
                 lower = max(5.0, upper * 0.38)
                 image = Image.fromarray(cv2.Canny(gray, lower, upper, L2gradient=True)).convert("RGB")
             elif kind == "depth":
-                image, raw_depth = _depth_map(original)
+                image, raw_depth = _depth_map(original, quality=quality)
             else:
                 # Keep inference bounded on CPU; the exported PNG still uses the
                 # source dimensions. The annotators scale by their shorter side.

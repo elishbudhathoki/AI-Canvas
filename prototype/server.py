@@ -11,6 +11,7 @@ import argparse
 import atexit
 import base64
 import hashlib
+import importlib.util
 import ipaddress
 import io
 import json
@@ -42,11 +43,13 @@ import comfy_runner
 import local_cli
 import mcp_client
 import hub
+import updater
 import skills as skill_store
 import library as medialib
 from library import MediaLibrary, is_library_ref
 
 mimetypes.add_type("model/gltf-binary", ".glb")
+mimetypes.add_type("image/svg+xml", ".svg")
 MAX_MODEL_BYTES = 120 * 1024 * 1024
 ASSET_INDEX_LOCK = threading.RLock()
 PROJECT_SAVE_LOCK = threading.RLock()
@@ -62,6 +65,9 @@ class SaveConflict(Exception):
 
 
 STATIC_DIR = Path(__file__).resolve().parent
+REPO_ROOT = STATIC_DIR.parent
+UPDATE_MANAGER = updater.UpdateJobManager()
+ALLOW_RESTART = True
 DEFAULT_MODEL = "gemini-3.6-flash"
 MAX_BODY_BYTES = 320 * 1024 * 1024
 MAX_VIDEO_BYTES = 240 * 1024 * 1024
@@ -70,15 +76,123 @@ MAX_REFERENCES = 30
 
 
 def find_ffmpeg() -> str | None:
+    path, _ = ffmpeg_source()
+    return path
+
+
+def ffmpeg_source() -> tuple[str | None, str]:
     configured = os.environ.get("FFMPEG_BINARY") or shutil.which("ffmpeg")
     if configured:
-        return configured
+        return configured, "system"
     try:
         import imageio_ffmpeg  # type: ignore[import-not-found]
 
-        return imageio_ffmpeg.get_ffmpeg_exe()
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe:
+            return exe, "imageio-ffmpeg"
     except (ImportError, OSError):
-        return None
+        pass
+    return None, ""
+
+
+ROOT_DIR = STATIC_DIR.parent
+INSTALL_TARGETS: dict[str, dict[str, Any]] = {
+    "ffmpeg": {
+        "name": "FFmpeg (Video & Audio Engine)",
+        "args": ["imageio-ffmpeg>=0.6,<1"],
+        "required": True,
+    },
+    "yt-dlp": {
+        "name": "yt-dlp (Link Downloader)",
+        "args": ["yt-dlp>=2026.7,<2027"],
+        "required": True,
+    },
+    "core": {
+        "name": "Core Media Packages",
+        "args": ["-r", str(ROOT_DIR / "requirements-core.txt")],
+        "required": True,
+    },
+    "maps": {
+        "name": "Learned Map Models (Depth / Pose / Edge)",
+        "args": ["-r", str(ROOT_DIR / "requirements-maps.txt")],
+        "required": False,
+    },
+}
+
+
+class DependencyInstaller:
+    """Allowlisted background pip installer for missing AI Canvas dependencies."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+
+    def start(self, target: str) -> dict[str, Any]:
+        clean = str(target or "").strip().lower()
+        spec = INSTALL_TARGETS.get(clean)
+        if spec is None:
+            raise ValueError(f"Unknown install target: {target}")
+        with self._lock:
+            for existing in self._jobs.values():
+                if existing["target"] == clean and existing["state"] == "installing":
+                    return dict(existing)
+            job_id = f"install-{secrets.token_hex(6)}"
+            job = {
+                "id": job_id,
+                "target": clean,
+                "name": spec["name"],
+                "state": "installing",
+                "output": f"Installing {spec['name']}...",
+                "error": "",
+                "startedAt": utc_now(),
+                "finishedAt": None,
+            }
+            self._jobs[job_id] = job
+        thread = threading.Thread(target=self._run, args=(job_id, list(spec["args"])), daemon=True)
+        thread.start()
+        return dict(job)
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return dict(job) if job else None
+
+    def _run(self, job_id: str, pip_args: list[str]) -> None:
+        try:
+            cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *pip_args]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False)
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            tail = "\n".join(combined.splitlines()[-12:])[-1600:]
+            if proc.returncode != 0:
+                raise RuntimeError(tail or f"pip exited with code {proc.returncode}")
+            importlib.invalidate_caches()
+            with self._lock:
+                self._jobs[job_id].update(
+                    state="ready",
+                    output=tail or "Installed successfully.",
+                    finishedAt=utc_now(),
+                )
+        except Exception as error:  # noqa: BLE001
+            with self._lock:
+                self._jobs[job_id].update(
+                    state="error",
+                    error=str(error)[:800] or "Installation failed.",
+                    finishedAt=utc_now(),
+                )
+
+
+DEPENDENCY_INSTALLER = DependencyInstaller()
+
+
+def _detect_missing_service(text: str) -> str:
+    lowered = str(text or "").lower()
+    if "ffmpeg" in lowered:
+        return "ffmpeg"
+    if "yt_dlp" in lowered or "yt-dlp" in lowered or "no module named 'yt_dlp'" in lowered:
+        return "yt-dlp"
+    if "requirements-maps.txt" in lowered or "controlnet_aux" in lowered:
+        return "maps"
+    return ""
 
 
 def _atempo_chain(speed: float) -> list[str]:
@@ -450,6 +564,11 @@ def download_generated_media(url: str, kind: str, local_origin: str = "") -> tup
     if not raw or len(raw) > limit:
         raise ValueError("Generated media is empty or exceeds the local size limit.")
     if kind == "image":
+        head = raw.lstrip()[:400].lower()
+        if mime == "image/svg+xml" or urllib.parse.urlparse(url).path.lower().endswith(".svg") or (
+            head.startswith((b"<svg", b"<?xml")) and b"<svg" in head
+        ):
+            return raw, "image/svg+xml"
         from PIL import Image
         try:
             output = io.BytesIO()
@@ -457,7 +576,7 @@ def download_generated_media(url: str, kind: str, local_origin: str = "") -> tup
                 image.load()
                 if image.width * image.height > 32_000_000:
                     raise ValueError("Generated image exceeds 32 megapixels.")
-                image.convert("RGB").save(output, format="PNG")
+                image.convert("RGBA" if image.mode in {"RGBA", "LA", "P"} else "RGB").save(output, format="PNG")
             raw, mime = output.getvalue(), "image/png"
         except OSError as error:
             raise ValueError("The image provider returned an unreadable image.") from error
@@ -685,6 +804,60 @@ def call_video_provider(provider_id: str, prompt: str, references: list[dict[str
     return model, raw, "video/mp4"
 
 
+def is_loopback_url(value: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(str(value or "").strip())
+        return parsed.scheme in {"http", "https"} and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    except ValueError:
+        return False
+
+
+def call_custom_image_api(
+    endpoint_url: str,
+    prompt: str,
+    references: list[dict[str, Any]],
+    api_key: str,
+    model_override: str = "",
+    protocol: str = "openai",
+    reference_field: str = "image",
+) -> tuple[str, bytes, str]:
+    base = validate_custom_api_base(endpoint_url)
+    model = model_override.strip() or "custom-image"
+    if protocol == "generic_json":
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", reference_field):
+            reference_field = "image"
+        payload: dict[str, Any] = {"prompt": prompt, "model": model}
+        if len(references) == 1:
+            payload[reference_field] = references[0]["imageDataUrl"]
+        elif references:
+            payload["references"] = [r["imageDataUrl"] for r in references]
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, request, fp, code, msg, headers, newurl):
+                raise RuntimeError("The custom image API redirected the request. Enter its final URL.")
+        req = urllib.request.Request(base, data=json_bytes(payload), headers=headers, method="POST")
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=240) as resp:
+            ctype = resp.headers.get_content_type().lower()
+            if ctype.startswith("image/"):
+                raw = resp.read(MAX_IMAGE_BYTES + 1)
+                if not raw or len(raw) > MAX_IMAGE_BYTES:
+                    raise ValueError("Generated image is empty or exceeds size limit.")
+                return model, raw, ctype
+            result = json.loads(resp.read(8 * 1024 * 1024).decode("utf-8"))
+        data_list = result.get("data") if isinstance(result.get("data"), list) else []
+        encoded = result.get("b64_json") or result.get("image_base64") or (data_list[0].get("b64_json") if data_list and isinstance(data_list[0], dict) else None)
+        if isinstance(encoded, str) and encoded:
+            return model, base64.b64decode(encoded, validate=True), "image/png"
+        out_url = result.get("image_url") or result.get("url") or result.get("output") or (data_list[0].get("url") if data_list and isinstance(data_list[0], dict) else None)
+        if isinstance(out_url, str) and out_url:
+            raw, mime = download_generated_media(out_url, "image", base)
+            return model, raw, mime
+        raise RuntimeError("The custom image API did not return an image URL or base64 payload.")
+    return call_image_provider("custom", prompt, references, api_key, model, reference_field, base)
+
+
 def validate_custom_api_base(value: str) -> str:
     parsed = urllib.parse.urlparse(value.strip())
     if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
@@ -748,10 +921,18 @@ class MemoryCredentialStore:
 
     def get_preferences(self) -> dict[str, Any]:
         return {
+            "customApiBase": str(self.preferences.get("customApiBase") or PROVIDERS["custom"]["apiBase"]),
             "customSkillFolders": list(self.preferences.get("customSkillFolders", [])),
+            "customApis": list(self.preferences.get("customApis", [])),
         }
 
     def set_preferences(self, preferences: dict[str, Any]) -> dict[str, Any]:
+        if "customApiBase" in preferences:
+            self.preferences["customApiBase"] = validate_custom_api_base(str(preferences["customApiBase"]))
+        if "customApis" in preferences:
+            items = preferences.get("customApis")
+            if isinstance(items, list):
+                self.preferences["customApis"] = items[:30]
         if "customSkillFolders" in preferences:
             values = preferences.get("customSkillFolders")
             if not isinstance(values, list):
@@ -850,6 +1031,11 @@ class JsonCredentialStore:
                 for value in preferences.get("customSkillFolders", [])
                 if isinstance(value, str) and str(value).strip()
             ][:20],
+            "customApis": [
+                dict(item)
+                for item in preferences.get("customApis", [])
+                if isinstance(item, dict) and item.get("id") and item.get("apiBase")
+            ][:30],
             "ui": self.read_ui(preferences),
         }
 
@@ -911,6 +1097,32 @@ class JsonCredentialStore:
                 seen.add(key)
                 cleaned.append(folder)
             current["customSkillFolders"] = cleaned[:20]
+        if "customApis" in preferences:
+            items = preferences.get("customApis")
+            if not isinstance(items, list):
+                raise ValueError("Custom APIs must be a list.")
+            cleaned_apis: list[dict[str, Any]] = []
+            for item in items[:30]:
+                if not isinstance(item, dict):
+                    continue
+                cid = str(item.get("id") or "").strip()
+                if not re.fullmatch(r"custom-[a-f0-9]{4,20}", cid):
+                    continue
+                kind = str(item.get("kind") or "").strip().lower()
+                if kind not in {"writer", "image", "video"}:
+                    continue
+                name = re.sub(r"\s+", " ", str(item.get("name") or "")).strip()[:60] or "Custom API"
+                api_base = validate_custom_api_base(str(item.get("apiBase") or ""))
+                model = str(item.get("model") or "").strip()[:160]
+                protocol = str(item.get("protocol") or "openai").strip().lower()
+                if protocol not in {"openai", "generic_json"}:
+                    protocol = "openai"
+                ref_field = str(item.get("referenceField") or "image").strip()[:40] or "image"
+                cleaned_apis.append({
+                    "id": cid, "kind": kind, "name": name, "apiBase": api_base,
+                    "model": model, "protocol": protocol, "referenceField": ref_field,
+                })
+            current["customApis"] = cleaned_apis
         if "ui" in preferences:
             self.write_ui(merge_ui_settings(self.read_ui(current), preferences["ui"]))
             current.pop("ui", None)
@@ -1388,6 +1600,10 @@ class ProjectRepository:
 
     def save_generated_media(self, project_id: str, raw: bytes, kind: str, label: str, mime_type: str = "") -> dict[str, str]:
         folder = self.folder(project_id)
+        if kind == "image" and mime_type == "image/svg+xml":
+            relative = self.store_bytes(folder, raw, ".svg", label)
+            return {"name": label, "sourceFile": relative, "mimeType": "image/svg+xml",
+                    "src": self.ref_url(project_id, relative)}
         extension = {"image": ".png", "3d": ".glb"}.get(kind) or (".webm" if mime_type == "video/webm" else ".mp4")
         relative = self.store_bytes(folder, raw, extension, label)
         return {"name": label, "sourceFile": relative,
@@ -2531,6 +2747,11 @@ def call_openai(payload: dict[str, Any], api_key: str) -> dict[str, Any]:
 
 def call_openai_compatible(payload: dict[str, Any], api_key: str, provider_id: str, api_base: str | None = None) -> dict[str, Any]:
     provider = PROVIDERS[provider_id]
+    model = str(payload.get("model") or provider["defaultModel"]).strip()
+    if provider_id == "vidlab" and (not model or model in {"claude-opus-5.5", "claude-fable-5.2", "gemini-4-neon"}):
+        live = hub.live_text_models("vidlab", api_key)
+        if live and not any(m.get("id") == model for m in live):
+            model = str(live[0]["id"])
     content: list[dict[str, Any]] = [{
         "type": "text",
         "text": (
@@ -2544,37 +2765,63 @@ def call_openai_compatible(payload: dict[str, Any], api_key: str, provider_id: s
             {"type": "text", "text": f"Filename: {reference['filename']}\nUser instruction: {reference['instruction']}"},
             {"type": "image_url", "image_url": {"url": reference["imageDataUrl"]}},
         ))
-    request = urllib.request.Request(
-        str(api_base or provider["apiBase"]) + "/chat/completions",
-        data=json_bytes({
-            "model": str(payload.get("model") or provider["defaultModel"]),
+
+    def post_request(include_response_format: bool) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": model,
             "messages": [
                 {"role": "system", "content": SYSTEM_INSTRUCTIONS + "\nReturn a JSON object matching this schema: " + json.dumps(OUTPUT_SCHEMA)},
                 {"role": "user", "content": content},
             ],
-            "response_format": {"type": "json_object"},
             "max_tokens": 6000,
-        }),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
+        }
+        if include_response_format:
+            body["response_format"] = {"type": "json_object"}
+        request = urllib.request.Request(
+            str(api_base or provider["apiBase"]) + "/chat/completions",
+            data=json_bytes(body),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "AI Canvas/2.0",
+                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+            },
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=120) as response:
-            raw = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
+            return json.loads(response.read().decode("utf-8"))
+
+    def read_http_error(error: urllib.error.HTTPError) -> str:
         try:
             detail = json.loads(error.read().decode("utf-8"))
-            message = detail.get("error", {}).get("message") or str(error)
+            return str((detail.get("error") if isinstance(detail, dict) and isinstance(detail.get("error"), dict) else {}).get("message") or detail.get("message") or error)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            message = str(error)
-        raise RuntimeError(message) from error
+            return str(error)
+
+    try:
+        try:
+            raw = post_request(True)
+        except urllib.error.HTTPError as error:
+            message = read_http_error(error)
+            if error.code in (400, 422) and ("response_format" in message.lower() or "json_object" in message.lower() or provider_id == "vidlab"):
+                try:
+                    raw = post_request(False)
+                except urllib.error.HTTPError as retry_err:
+                    raise RuntimeError(read_http_error(retry_err)) from retry_err
+            else:
+                raise RuntimeError(message) from error
     except urllib.error.URLError as error:
         raise provider_network_error(str(provider["name"]), error) from error
-    output = raw["choices"][0]["message"]["content"]
+
+    choices = raw.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        raise RuntimeError("The prompt writer returned an empty reply.")
+    output = (choices[0].get("message") or {}).get("content")
     if isinstance(output, list):
         output = "".join(str(part.get("text") or "") for part in output if isinstance(part, dict))
-    parsed = json.loads(str(output))
-    parsed["model"] = raw.get("model") or payload.get("model") or provider["defaultModel"]
+    if not str(output or "").strip():
+        raise RuntimeError("The prompt writer returned an empty prompt.")
+    parsed = claude_cli.extract_json(str(output))
+    parsed["model"] = raw.get("model") or model
     parsed["responseId"] = raw.get("id")
     parsed["usage"] = raw.get("usage")
     return parsed
@@ -2617,7 +2864,7 @@ def call_anthropic(payload: dict[str, Any], api_key: str) -> dict[str, Any]:
     except urllib.error.URLError as error:
         raise provider_network_error("Anthropic Claude", error) from error
     output = "".join(part.get("text", "") for part in raw.get("content", []) if part.get("type") == "text")
-    parsed = json.loads(output)
+    parsed = claude_cli.extract_json(output)
     parsed["model"] = raw.get("model") or payload.get("model") or PROVIDERS["anthropic"]["defaultModel"]
     parsed["responseId"] = raw.get("id")
     parsed["usage"] = raw.get("usage")
@@ -2825,8 +3072,8 @@ def friendly_download_error(raw: str) -> str:
     lowered = message.lower()
     site = next((name for name in ("Instagram", "TikTok", "YouTube", "Facebook", "X", "Vimeo", "Pinterest")
                  if f"[{name.lower()}]" in lowered or f"{name.lower()}.com" in lowered), "This site")
-    if "ffmpeg is not installed" in lowered:
-        return "FFmpeg is needed to merge this video's audio and picture. Run setup.py again, then retry."
+    if "ffmpeg is not installed" in lowered or "ffmpeg is required" in lowered or "ffmpeg was not found" in lowered:
+        return "FFmpeg is needed for video downloads, trimming, and merging. Install it from the setup checklist to continue."
     if "drm" in lowered:
         return "This video is DRM-protected and can't be downloaded."
     if any(hint in lowered for hint in ("login", "logged-in", "cookies", "empty media response", "private", "sign in")):
@@ -2982,7 +3229,10 @@ class VideoJobManager:
 
     def run(self, job_id: str) -> None:
         try:
-            import yt_dlp
+            try:
+                import yt_dlp
+            except ImportError as error:
+                raise RuntimeError("yt-dlp is required to download video links. Click Install to add it.") from error
             with self.lock:
                 job = self.jobs[job_id]
                 url, project_id = job["url"], job["projectId"]
@@ -3013,7 +3263,7 @@ class VideoJobManager:
                        "format_sort": ["vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
                        "progress_hooks": [update_progress]}
             if ffmpeg:
-                options["ffmpeg_location"] = str(Path(ffmpeg).parent)
+                options["ffmpeg_location"] = ffmpeg
                 options["merge_output_format"] = "mp4"
             if job.get("highestQuality"):
                 options["format"] = "bestvideo*+bestaudio/best"
@@ -3059,9 +3309,14 @@ class VideoJobManager:
             with self.lock:
                 if self.jobs.get(job_id, {}).get("state") == "cancelled":
                     return
-            message = friendly_download_error(str(error))
+            raw_err = str(error)
+            message = friendly_download_error(raw_err)
+            missing = _detect_missing_service(raw_err) or _detect_missing_service(message)
             with self.lock:
-                self.jobs[job_id].update(state="failed", error=message, updatedAt=utc_now())
+                patch: dict[str, Any] = {"state": "failed", "error": message, "updatedAt": utc_now()}
+                if missing:
+                    patch["missingService"] = missing
+                self.jobs[job_id].update(patch)
                 self.persist_project(str(self.jobs[job_id]["projectId"]))
 
 
@@ -3339,6 +3594,10 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
         if path == "/api/comfy/status":
             self.send_json(HTTPStatus.OK, self.comfy.status())
             return True
+        if path == "/api/comfy/loras":
+            url = str(self.comfy._config.get("serverUrl") or comfy_runner.DEFAULT_URL)
+            self.send_json(HTTPStatus.OK, {"loras": self.comfy.list_loras(), "running": self.comfy.is_reachable(url)})
+            return True
         if path == "/api/comfy/models":
             try:
                 self.send_json(HTTPStatus.OK, {"checkpoints": comfy_runner.list_checkpoints(self.comfy.ensure_running())})
@@ -3413,6 +3672,7 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 aspect_ratio = str(body.get("aspectRatio") or "")
                 run_id = clean_run_id(body.get("runId"))
                 cancel_event = comfy_maps.register_cancel(run_id)
+                loras = [item for item in (body.get("loras") or []) if isinstance(item, dict) and str(item.get("name") or "").strip()]
                 run_record_start(folder, {
                     "id": run_id, "status": "running", "kind": "image", "prompt": prompt_text,
                     "model": f"comfy:{workflow_id}", "modelLabel": wf.get("name") or "ComfyUI", "provider": "comfy",
@@ -3431,7 +3691,7 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                         videos.append((vpath.read_bytes(), vpath.name))
                 base_url = self.comfy.ensure_running()
                 out = comfy_maps.run_custom_workflow(
-                    base_url, wf, prompt_text=prompt_text, images=images, videos=videos, aspect_ratio=aspect_ratio,
+                    base_url, wf, prompt_text=prompt_text, images=images, videos=videos, loras=loras, aspect_ratio=aspect_ratio,
                     cancel=cancel_event,
                 )
                 comfy_maps.release_cancel(run_id)  # finished: Stop no longer applies, even before the reply is sent
@@ -3494,10 +3754,73 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 continue
         return entries
 
+    def list_custom_apis(self) -> list[dict[str, Any]]:
+        prefs = self.credential_store.get_preferences() if hasattr(self.credential_store, "get_preferences") else {}
+        apis = list(prefs.get("customApis") or [])
+        result: list[dict[str, Any]] = []
+        for item in apis:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            try:
+                has_key = bool(self.credential_store.get(f"customapi:{item['id']}"))
+            except OSError:
+                has_key = False
+            result.append({
+                **item,
+                "hasKey": has_key,
+                "loopback": is_loopback_url(str(item.get("apiBase") or "")),
+            })
+        return result
+
+    def custom_api_catalog(self) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for item in self.list_custom_apis():
+            if item.get("kind") not in ("image", "video"):
+                continue
+            kind = item["kind"]
+            protocol = str(item.get("protocol") or "openai")
+            api_base = str(item.get("apiBase") or "")
+            explicit_model = str(item.get("model") or "").strip()
+            discovered: list[str] = []
+            if not explicit_model and protocol == "openai" and api_base and not self.mock_ai:
+                api_key = str(self.credential_store.get(f"customapi:{item['id']}") or "").strip()
+                discovered = hub.discover_openai_compat_models(api_base, api_key)
+            max_images = 1 if kind == "video" else (10 if protocol == "openai" else 4)
+            params: dict[str, Any] = {
+                "prompt": {"required": True},
+                "images" if max_images > 1 else "image": {"max": max_images},
+            }
+            if kind == "image":
+                params["aspect_ratio"] = {"options": ["1:1", "16:9", "9:16", "4:3", "3:4"]}
+            models_to_emit = discovered or [explicit_model or item.get("name") or "custom"]
+            for m in models_to_emit[:25]:
+                suffix = f":{m}" if discovered else ""
+                label = f"{item.get('name') or 'Custom'} · {m}" if discovered else (item.get("name") or "Custom API")
+                entries.append({
+                    "id": f"customapi:{item['id']}{suffix}",
+                    "label": label,
+                    "provider": "custom_api",
+                    "kind": kind,
+                    "model": m,
+                    "source": "custom_api",
+                    "customApiId": item["id"],
+                    "group": "Custom APIs",
+                    "available": True,
+                    "maxImages": max_images,
+                    "maxVideos": 0,
+                    "multiReference": max_images > 1,
+                    "params": params,
+                    "tags": ["Custom API"],
+                    "note": api_base,
+                })
+        return entries
+
     def configured_connections(self) -> set[str]:
         configured = {connection_id for connection_id in hub.CONNECTIONS if hub.connection_key(self.credential_store, connection_id)}
         if self.comfy_catalog():
             configured.add("comfy")
+        if self.custom_api_catalog():
+            configured.add("custom_api")
         return configured | set(self.mcp.sessions)
 
     def comfy_catalog(self) -> list[dict[str, Any]]:
@@ -3510,11 +3833,122 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
         for workflow in manager.public_workflows():
             if workflow["kind"] not in ("image", "video"):
                 continue
+            bindings = workflow.get("bindings") or {}
+            img_nodes = bindings.get("imageNodeIds") or []
+            max_images = len(img_nodes)
+            has_video_in = bool(bindings.get("videoNodeId"))
+            params: dict[str, Any] = {"prompt": {"required": True}}
+            if max_images > 1:
+                params["images"] = {"max": max_images}
+            elif max_images == 1:
+                params["image"] = {"max": 1, "required": bool(workflow.get("needsImage"))}
+            if has_video_in:
+                params["video"] = {"max": 1}
+            if bindings.get("sizeNodeId"):
+                params["aspect_ratio"] = {"options": ["1:1", "16:9", "9:16", "4:3", "3:4"]}
             entries.append({"id": f"comfy:{workflow['id']}", "label": workflow["name"], "provider": "comfy", "kind": workflow["kind"],
                             "model": workflow["id"], "source": "comfy", "group": "ComfyUI (local)", "available": True,
-                            "requiresReference": bool(workflow.get("needsImage")), "tags": ["Local"], "note": "Runs on your GPU",
-                            "installed": bool(status_dir)})
+                            "requiresReference": bool(workflow.get("needsImage")), "maxImages": max_images,
+                            "maxVideos": 1 if has_video_in else 0, "multiReference": max_images > 1,
+                            "acceptsVideo": has_video_in, "params": params,
+                            "tags": ["Local"], "note": "Runs on your GPU", "installed": bool(status_dir)})
         return entries
+
+    def system_dependencies_snapshot(self) -> dict[str, Any]:
+        import map_processor
+
+        ffmpeg_path, ffmpeg_kind = ffmpeg_source()
+        ytdlp_ok = importlib.util.find_spec("yt_dlp") is not None
+        pil_ok = importlib.util.find_spec("PIL") is not None
+        cv2_ok = importlib.util.find_spec("cv2") is not None
+        np_ok = importlib.util.find_spec("numpy") is not None
+        keyring_ok = importlib.util.find_spec("keyring") is not None
+        core_ok = pil_ok and cv2_ok and np_ok and keyring_ok
+
+        # Sync quality tier from persisted UI preference when available
+        try:
+            prefs = self.credential_store.get_preferences() if isinstance(self.credential_store, JsonCredentialStore) else {"ui": getattr(self.credential_store, "ui", {})}
+            tier = str((prefs.get("ui") or {}).get("aiCanvasMapsTier") or "").strip().lower()
+            if tier in map_processor.QUALITY_TIERS:
+                map_processor.set_quality_tier(tier)
+        except Exception:  # noqa: BLE001
+            pass
+
+        comfy_url = ""
+        try:
+            comfy_status = self.comfy.status()
+            if comfy_status.get("running") and comfy_status.get("url"):
+                comfy_url = str(comfy_status["url"])
+        except Exception:  # noqa: BLE001
+            comfy_url = ""
+
+        map_models = map_processor.get_map_models_status(comfy_url)
+        services = [
+            {
+                "id": "ffmpeg",
+                "name": "FFmpeg",
+                "desc": "Required for pasting video links, trimming, 4K proxy scrubbing, and merging audio.",
+                "required": True,
+                "installed": bool(ffmpeg_path),
+                "detail": f"Ready via {ffmpeg_kind}" if ffmpeg_path else "Not installed",
+                "installTarget": "ffmpeg",
+            },
+            {
+                "id": "yt-dlp",
+                "name": "Link Downloader (yt-dlp)",
+                "desc": "Required to import videos from Instagram, Pinterest, TikTok, YouTube & 1,000+ sites.",
+                "required": True,
+                "installed": ytdlp_ok,
+                "detail": "Installed" if ytdlp_ok else "Not installed",
+                "installTarget": "yt-dlp",
+            },
+            {
+                "id": "core",
+                "name": "Media Core (Pillow · OpenCV · NumPy · Keyring)",
+                "desc": "Required for image cropping, Canny maps, video frame probing, and OS Keychain storage.",
+                "required": True,
+                "installed": core_ok,
+                "detail": "All core packages ready" if core_ok else "Some core Python packages are missing",
+                "installTarget": "core",
+            },
+            {
+                "id": "maps",
+                "name": "Learned Map Models (Depth / Pose / Lineart / Soft Edge)",
+                "desc": "Optional local PyTorch & ControlNet weights for detailed Depth, Pose, and Edge maps.",
+                "required": False,
+                "installed": bool(map_models.get("learnedInstalled")),
+                "detail": f"Ready on {str(map_models.get('device') or 'cpu').upper()}" if map_models.get("learnedInstalled") else "Optional (~1.5 GB download)",
+                "installTarget": "maps",
+            },
+        ]
+
+        summary = self.hub_summary()
+        connections = summary.get("connections") or []
+        has_writer = any(
+            local_cli.find(app_id, self.local_command()) is not None
+            for app_id in ("claude_cli", "codex_cli", "gemini_cli")
+        ) or any(c.get("configured") and "text" in (c.get("caps") or []) for c in connections)
+
+        catalog = summary.get("catalog") or []
+        mcp_items = self.mcp_catalog() if getattr(self.server, "mcp", None) is not None else []
+        has_image_gen = any(
+            c.get("configured") and "image" in (c.get("caps") or [])
+            for c in connections
+        ) or bool(self.comfy_catalog()) or any(
+            item.get("kind") == "image" for item in mcp_items
+        ) or any(item.get("kind") == "image" and item.get("available") for item in catalog)
+
+        missing_required = [s["id"] for s in services if s["required"] and not s["installed"]]
+        return {
+            "services": services,
+            "readiness": {
+                "hasPromptWriter": bool(has_writer),
+                "hasImageGenerator": bool(has_image_gen),
+                "missingRequired": missing_required,
+                "needsSetup": bool(missing_required) or not has_writer or not has_image_gen,
+            },
+            "mapModels": map_models,
+        }
 
     def hub_summary(self) -> dict[str, Any]:
         configured = self.configured_connections()
@@ -3528,9 +3962,10 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             })
         return {
             "connections": connections,
+            "customApis": self.list_custom_apis(),
             "catalog": hub.full_catalog(configured, include_live=not self.mock_ai,
-                                        keys={key: hub.connection_key(self.credential_store, key) for key in ("gemini", "openai") if key in configured})
-                       + [{**entry, "available": True} for entry in self.mcp_catalog()] + self.comfy_catalog(),
+                                        keys={key: hub.connection_key(self.credential_store, key) for key in ("gemini", "openai", "replicate") if key in configured})
+                       + [{**entry, "available": True} for entry in self.mcp_catalog()] + self.comfy_catalog() + self.custom_api_catalog(),
             "mcpServers": self.mcp.status(),
             "mockMode": self.mock_ai,
             "storage": "temporary" if isinstance(self.credential_store, MemoryCredentialStore) else "device-keychain",
@@ -3573,9 +4008,15 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             self.credential_store.local_command = command
 
     def provider_summaries(self) -> list[dict[str, Any]]:
+        prefs = self.credential_store.get_preferences() if hasattr(self.credential_store, "get_preferences") else {}
+        custom_base = str(prefs.get("customApiBase") or "")
         summaries = []
         for provider_id, provider in PROVIDERS.items():
             configured = bool(self.provider_key(provider_id))
+            if not configured and provider_id == "custom" and custom_base and is_loopback_url(custom_base):
+                has_writer_custom = any(a.get("kind") == "writer" for a in (prefs.get("customApis") or []))
+                if has_writer_custom:
+                    configured = True
             summaries.append(
                 {
                     "id": provider_id,
@@ -3648,8 +4089,8 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             key = self.provider_key(provider_id)
             base = str(PROVIDERS[provider_id].get("apiBase") or "")
             if provider_id == "custom" and isinstance(self.credential_store, JsonCredentialStore):
-                base = self.credential_store.get_preferences()["customApiBase"]
-            models = hub.live_text_models(provider_id, key, base) if (key or provider_id == "vidlab") and not self.mock_ai else []
+                base = str(self.credential_store.get_preferences().get("customApiBase") or base)
+            models = hub.live_text_models(provider_id, key, base) if (key or provider_id == "vidlab" or (provider_id == "custom" and is_loopback_url(base))) and not self.mock_ai else []
             self.send_json(HTTPStatus.OK, {"models": models or PROVIDERS[provider_id]["models"], "live": bool(models)})
             return
         if path == "/api/claude-cli":
@@ -3692,8 +4133,42 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 },
             )
             return
+        if path == "/api/system/dependencies":
+            self.send_json(HTTPStatus.OK, self.system_dependencies_snapshot())
+            return
+        install_match = re.fullmatch(r"/api/system/install/(install-[a-f0-9]+)", path)
+        if install_match:
+            job = DEPENDENCY_INSTALLER.get(install_match.group(1))
+            if not job:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Install job not found."})
+                return
+            self.send_json(HTTPStatus.OK, {"job": job})
+            return
+        if path == "/api/system/update-check":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force = qs.get("force", ["0"])[0] in {"1", "true", "yes"}
+            self.send_json(HTTPStatus.OK, updater.check_for_update(REPO_ROOT, force=force))
+            return
+        update_job_match = re.fullmatch(r"/api/system/update-apply/(update-[a-f0-9]+)", path)
+        if update_job_match:
+            job = UPDATE_MANAGER.get(update_job_match.group(1))
+            if not job:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Update job not found."})
+                return
+            self.send_json(HTTPStatus.OK, {"job": job})
+            return
+        if path == "/api/custom-apis":
+            self.send_json(HTTPStatus.OK, {"customApis": self.list_custom_apis()})
+            return
         if path == "/api/providers":
             self.send_json(HTTPStatus.OK, {"providers": self.provider_summaries(), "mockMode": self.mock_ai})
+            return
+        if path == "/api/providers/replicate/schema":
+            query = urllib.parse.parse_qs(parsed.query)
+            model = str((query.get("model") or [""])[0] or "").strip()
+            api_key = hub.connection_key(self.credential_store, "replicate")
+            schema = hub.replicate_model_schema(api_key, model) if (api_key and model) else {}
+            self.send_json(HTTPStatus.OK, schema)
             return
         if path == "/api/image-providers":
             self.send_json(HTTPStatus.OK, {"providers": [
@@ -3845,6 +4320,104 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
         body = self.read_json_body()
         if body is None:
             return
+        if path == "/api/hub/refresh":
+            hub.clear_catalog_cache()
+            self.mcp.refresh_all()
+            self.send_json(HTTPStatus.OK, self.hub_summary())
+            return
+        if path == "/api/system/install":
+            target = str(body.get("target") or "").strip().lower()
+            try:
+                job = DEPENDENCY_INSTALLER.start(target)
+            except ValueError as error:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                return
+            self.send_json(HTTPStatus.ACCEPTED, {"job": job})
+            return
+        if path == "/api/system/maps-tier":
+            import map_processor
+
+            tier = str(body.get("tier") or "auto").strip().lower()
+            try:
+                chosen = map_processor.set_quality_tier(tier)
+                if isinstance(self.credential_store, JsonCredentialStore):
+                    self.credential_store.set_preferences({"ui": {"aiCanvasMapsTier": chosen}})
+                elif hasattr(self.credential_store, "ui"):
+                    self.credential_store.ui = merge_ui_settings(self.credential_store.ui, {"aiCanvasMapsTier": chosen})
+            except (ValueError, OSError) as error:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                return
+            self.send_json(HTTPStatus.OK, {"tier": chosen, "mapModels": self.system_dependencies_snapshot()["mapModels"]})
+            return
+        if path == "/api/system/update-apply":
+            job = UPDATE_MANAGER.start(REPO_ROOT)
+            self.send_json(HTTPStatus.ACCEPTED, {"job": job})
+            return
+        if path == "/api/system/restart":
+            if not getattr(self.server, "allow_restart", ALLOW_RESTART):
+                self.send_json(HTTPStatus.OK, {"ok": True, "restarting": False, "testMode": True})
+                return
+            port = self.server.server_port
+            self.send_json(HTTPStatus.OK, {"ok": True, "restarting": True})
+            def _do_restart() -> None:
+                time.sleep(0.35)
+                try:
+                    self.comfy.stop()
+                except Exception:
+                    pass
+                cmd = [sys.executable, str(STATIC_DIR / "server.py"), "--port", str(port)]
+                if self.mock_ai:
+                    cmd.append("--mock-ai")
+                kwargs: dict[str, Any] = {"cwd": str(REPO_ROOT), "close_fds": True}
+                if sys.platform == "win32":
+                    si = subprocess.STARTUPINFO()
+                    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    si.wShowWindow = 0
+                    kwargs["startupinfo"] = si
+                    kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
+                os._exit(0)
+            threading.Thread(target=_do_restart, daemon=True).start()
+            return
+        if path == "/api/custom-apis":
+            try:
+                kind = str(body.get("kind") or "image").strip().lower()
+                if kind not in {"writer", "image", "video"}:
+                    raise ValueError("Custom API role must be writer, image, or video.")
+                name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:60]
+                api_base = validate_custom_api_base(str(body.get("apiBase") or body.get("endpoint") or ""))
+                model = str(body.get("model") or "").strip()[:160]
+                api_key = str(body.get("apiKey") or "").strip()
+                protocol = str(body.get("protocol") or "openai").strip().lower()
+                if protocol not in {"openai", "generic_json"}:
+                    protocol = "openai"
+                ref_field = str(body.get("referenceField") or "image").strip()[:40] or "image"
+                if not api_key and not is_loopback_url(api_base):
+                    raise ValueError("Enter an API key for non-local HTTPS endpoints.")
+                cid = str(body.get("id") or "").strip()
+                if not re.fullmatch(r"custom-[a-f0-9]{4,20}", cid):
+                    cid = "custom-" + secrets.token_hex(4)
+                entry = {
+                    "id": cid, "kind": kind, "name": name or (urllib.parse.urlparse(api_base).netloc or "Custom API"),
+                    "apiBase": api_base, "model": model, "protocol": protocol, "referenceField": ref_field,
+                }
+                existing = [item for item in self.list_custom_apis() if item.get("id") != cid]
+                self.credential_store.set_preferences({"customApis": [entry, *existing]})
+                if api_key:
+                    self.credential_store.set(f"customapi:{cid}", api_key)
+                elif body.get("clearKey"):
+                    self.credential_store.delete(f"customapi:{cid}")
+                if kind == "writer":
+                    if api_key:
+                        self.credential_store.set("custom", api_key)
+                    else:
+                        self.credential_store.delete("custom")
+                    self.credential_store.set_preferences({"customApiBase": api_base})
+            except (ValueError, OSError) as error:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                return
+            self.send_json(HTTPStatus.CREATED, {"ok": True, "id": cid, "customApis": self.list_custom_apis(), "hub": self.hub_summary()})
+            return
         match = re.fullmatch(r"/api/hub/([a-z0-9_-]+)/credential", path)
         if match:
             self.handle_hub_credential(match.group(1), body)
@@ -3895,11 +4468,33 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/mcp":
             try:
-                config = self.mcp.add(str(body.get("name") or ""), str(body.get("url") or ""), str(body.get("command") or ""), str(body.get("token") or ""))
+                raw_input = str(body.get("raw") or body.get("json") or "").strip()
+                if not raw_input:
+                    raw_input = str(body.get("url") or body.get("command") or "").strip()
+                parsed_entries = mcp_client.parse_mcp_input(
+                    raw_input,
+                    name=str(body.get("name") or ""),
+                    token=str(body.get("token") or ""),
+                )
+                added_ids: list[str] = []
+                last_res: dict[str, Any] = {}
+                for item in parsed_entries:
+                    cfg = self.mcp.add(
+                        item.get("name") or "",
+                        item.get("url") or "",
+                        item.get("command") or "",
+                        item.get("token") or "",
+                        env=item.get("env") or None,
+                    )
+                    added_ids.append(cfg["id"])
+                    last_res = self.mcp_connect(cfg["id"])
+                last_res["id"] = added_ids[0] if added_ids else ""
+                last_res["addedIds"] = added_ids
+                last_res["servers"] = self.mcp.status()
             except (ValueError, OSError) as error:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
                 return
-            self.send_json(HTTPStatus.CREATED, self.mcp_connect(config["id"]))
+            self.send_json(HTTPStatus.CREATED, last_res)
             return
         match = re.fullmatch(r"/api/mcp/(mcp-[a-z0-9-]+)/(connect|remove|signin|kind|token)", path)
         if match:
@@ -3965,6 +4560,12 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/draft":
             self.handle_draft(body)
+            return
+        cancel_draft_match = re.fullmatch(r"/api/draft/([A-Za-z0-9_-]{4,80})/cancel", path)
+        if cancel_draft_match:
+            did = cancel_draft_match.group(1)
+            stopped = claude_cli.cancel_draft(did)
+            self.send_json(HTTPStatus.OK, {"stopped": True, "active": stopped, "draftId": did})
             return
         if self.handle_skills_post(path, body) or self.handle_comfy_post(path, body):
             return
@@ -4039,7 +4640,12 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
                 return
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(error)})
+                payload: dict[str, Any] = {"error": str(error)}
+                missing = _detect_missing_service(str(error))
+                if missing:
+                    payload["missingService"] = missing
+                    payload["canInstall"] = True
+                self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, payload)
                 return
             self.send_json(HTTPStatus.OK, edited)
             return
@@ -4206,7 +4812,12 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
                 return
             except (OSError, RuntimeError, ValueError, base64.binascii.Error) as error:
-                self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(error)})
+                payload: dict[str, Any] = {"error": str(error)}
+                missing = _detect_missing_service(str(error))
+                if missing:
+                    payload["missingService"] = missing
+                    payload["canInstall"] = True
+                self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, payload)
                 return
             self.send_json(HTTPStatus.OK, result)
             return
@@ -4230,7 +4841,12 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
                 return
             except (OSError, RuntimeError, ValueError) as error:
-                self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(error)})
+                payload: dict[str, Any] = {"error": str(error)}
+                missing = _detect_missing_service(str(error))
+                if missing:
+                    payload["missingService"] = missing
+                    payload["canInstall"] = True
+                self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, payload)
                 return
             self.send_json(HTTPStatus.CREATED, result)
             return
@@ -4362,6 +4978,18 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             return
         path = urllib.parse.urlparse(self.path).path
         if self.handle_comfy_delete(path):
+            return
+        custom_api_del = re.fullmatch(r"/api/custom-apis/(custom-[a-f0-9]{4,20})", path)
+        if custom_api_del:
+            cid = custom_api_del.group(1)
+            remaining = [item for item in self.list_custom_apis() if item.get("id") != cid]
+            try:
+                self.credential_store.set_preferences({"customApis": remaining})
+                self.credential_store.delete(f"customapi:{cid}")
+            except (OSError, ValueError) as error:
+                self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+                return
+            self.send_json(HTTPStatus.OK, {"ok": True, "customApis": self.list_custom_apis()})
             return
         match = re.fullmatch(r"/api/hub/([a-z0-9_-]+)/credential", path)
         if match and match.group(1) in hub.CONNECTIONS:
@@ -4511,7 +5139,7 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 return {}
             extra = body.get("options") if isinstance(body.get("options"), dict) else {}
             options: dict[str, Any] = {k: v for k, v in extra.items() if k != "maxCostUsd"}
-            if re.fullmatch(r"\d{1,2}:\d{1,2}", str(body.get("aspectRatio") or "")) and not options.get("aspectRatio"):
+            if re.fullmatch(r"\d{1,3}:\d{1,3}", str(body.get("aspectRatio") or "")) and not options.get("aspectRatio"):
                 options["aspectRatio"] = str(body["aspectRatio"])
             count = int(body.get("referenceCount") or 0)
             refs = ["https://example.com/reference.png"] * max(0, min(count, 16))
@@ -4540,8 +5168,6 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             if kind not in hub.KINDS:
                 raise ValueError("Choose image, video or 3D.")
             prompt = str(body.get("prompt") or "").strip()
-            if kind != "3d" and not prompt:
-                raise ValueError("Connect or write a prompt first.")
             if len(prompt) > 16000:
                 raise ValueError("Write a prompt under 16,000 characters.")
             references = body.get("references") or []
@@ -4560,11 +5186,11 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             if extra is not None and not isinstance(extra, dict):
                 raise ValueError("Options format is invalid.")
             extra = extra or {}
-            if re.fullmatch(r"\d{1,2}:\d{1,2}", str(extra.get("aspectRatio") or "")):
+            if re.fullmatch(r"\d{1,3}:\d{1,3}", str(extra.get("aspectRatio") or "")):
                 options["aspectRatio"] = str(extra["aspectRatio"])
             if isinstance(extra.get("duration"), (int, float)) and not isinstance(extra["duration"], bool) and 1 <= extra["duration"] <= 120:
                 options["duration"] = extra["duration"]
-            if re.fullmatch(r"[A-Za-z0-9_.\-]{1,16}", str(extra.get("resolution") or "")):
+            if re.fullmatch(r"[A-Za-z0-9_.\-:]{1,24}", str(extra.get("resolution") or "")):
                 options["resolution"] = str(extra["resolution"])
             if isinstance(extra.get("generateAudio"), bool):
                 options["generateAudio"] = extra["generateAudio"]
@@ -4592,8 +5218,14 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                 takers.sort(key=lambda item: (item.get("needsVideo", False), "seedance" not in item["model"], item["model"]))
                 if takers:
                     choice = takers[0]["id"]
+            live_catalog = hub.full_catalog(configured, include_live=not self.mock_ai,
+                                            keys={key: hub.connection_key(self.credential_store, key) for key in ("gemini", "openai", "replicate") if key in configured})
             entry = hub.resolve_model(kind, choice, configured, bool(references),
-                                      hub.full_catalog(configured, include_live=False) + self.mcp_catalog() + self.comfy_catalog())
+                                      live_catalog + self.mcp_catalog() + self.comfy_catalog() + self.custom_api_catalog())
+            if kind != "3d" and not prompt and not entry.get("promptOptional"):
+                raise ValueError("Connect or write a prompt first.")
+            if entry.get("promptOptional") and not prompt and not references and not videos:
+                raise ValueError("Attach an image or video first.")
             provider = entry["provider"]
             model_id = str(body.get("modelId") or entry.get("model") or "").strip()
             if entry.get("needsModelId") and not model_id:
@@ -4607,6 +5239,7 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             if entry.get("source") == "comfy":
                 workflow = self.comfy.get_workflow(str(entry["model"]))
                 images = [decode_image_reference(str(item["imageDataUrl"]))[1] for item in references]
+                loras = [item for item in (body.get("loras") or []) if isinstance(item, dict) and str(item.get("name") or "").strip()]
                 folder = self.projects.folder(project_id)
                 clips = []
                 for item in body.get("videoReferences") or []:
@@ -4614,12 +5247,23 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                     if video_path and video_path.is_file():
                         clips.append((video_path.read_bytes(), video_path.name))
                 out = comfy_maps.run_custom_workflow(self.comfy.ensure_running(), workflow, prompt_text=prompt, images=images,
-                                                     videos=clips, aspect_ratio=options["aspectRatio"], cancel=cancel_event)
+                                                     videos=clips, loras=loras, aspect_ratio=options["aspectRatio"], cancel=cancel_event)
                 raw, mime = out["data"], out["mimeType"]
                 kind = out["kind"]
+            elif entry.get("source") == "custom_api":
+                cid = str(entry.get("customApiId") or "")
+                cfg = next((item for item in self.list_custom_apis() if item.get("id") == cid), None)
+                if not cfg:
+                    raise ValueError("This custom API configuration was removed.")
+                api_key = str(self.credential_store.get(f"customapi:{cid}") or "").strip()
+                c_model = str(body.get("modelId") or entry.get("model") or cfg.get("model") or "").strip()
+                if cfg.get("kind") == "video":
+                    _, raw, mime = call_video_provider("custom_video", prompt, references[:1], api_key, c_model, str(cfg.get("referenceField") or "image"), str(cfg["apiBase"]))
+                else:
+                    _, raw, mime = call_custom_image_api(str(cfg["apiBase"]), prompt, references, api_key, c_model, str(cfg.get("protocol") or "openai"), str(cfg.get("referenceField") or "image"))
             elif entry.get("source") == "mcp":
                 output = self.mcp.run(provider, str(entry["tool"]), kind, prompt, str(entry.get("model") or "default"),
-                                      options["aspectRatio"], [str(item["imageDataUrl"]) for item in references])
+                                      options["aspectRatio"], [str(item["imageDataUrl"]) for item in references], options=options)
                 raw, mime = output if isinstance(output, tuple) else download_generated_media(output, kind)
             elif self.mock_ai:
                 aspect = options["aspectRatio"] or ("16:9" if kind == "video" else "1:1")
@@ -4747,6 +5391,8 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
 
     def handle_draft(self, body: dict[str, Any]) -> None:
+        raw_draft_id = str(body.get("draftId") or "").strip()
+        draft_id = raw_draft_id if re.fullmatch(r"[A-Za-z0-9_-]{4,80}", raw_draft_id) else ""
         payload, validation_error = validate_payload(body)
         if validation_error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": validation_error})
@@ -4762,9 +5408,12 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
             self.send_json(HTTPStatus.OK, result)
             return
         if provider_id in local_cli.APPS:
+            if draft_id:
+                claude_cli.register_draft(draft_id)
             try:
+                args = (SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA, self.local_command(), draft_id) if draft_id else (SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA, self.local_command())
                 try:
-                    result = local_cli.write_prompt(provider_id, payload, SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA, self.local_command())
+                    result = local_cli.write_prompt(provider_id, payload, *args)
                     result["sessionReset"] = False
                 except claude_cli.SessionExpired:
                     # The saved session is gone (pruned or moved machines): start fresh, seeded with the transcript.
@@ -4773,25 +5422,33 @@ class CanvasRequestHandler(SimpleHTTPRequestHandler):
                     if transcript:
                         retry["objective"] = ("CONVERSATION SO FAR (a previous session expired; continue from here)\n"
                                               f"{transcript}\n\n{payload.get('objective') or ''}")
-                    result = local_cli.write_prompt(provider_id, retry, SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA, self.local_command())
+                    result = local_cli.write_prompt(provider_id, retry, *args)
                     result["sessionReset"] = True
                 result["provider"] = provider_id
+            except claude_cli.DraftCancelled:
+                self.send_json(HTTPStatus.CONFLICT, {"cancelled": True})
+                return
             except (RuntimeError, ValueError, json.JSONDecodeError) as error:
                 self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
                 return
+            finally:
+                if draft_id:
+                    claude_cli.release_draft(draft_id)
             self.send_json(HTTPStatus.OK, result)
             return
         api_key = self.provider_key(provider_id, str(payload.pop("apiKey", "") or ""))
-        if not api_key:
+        custom_base = None
+        if provider_id == "custom" and hasattr(self.credential_store, "get_preferences"):
+            prefs = self.credential_store.get_preferences()
+            if prefs.get("customApiBase"):
+                custom_base = validate_custom_api_base(str(prefs["customApiBase"]))
+        if not api_key and not (provider_id == "custom" and custom_base and is_loopback_url(custom_base)):
             self.send_json(
                 HTTPStatus.UNAUTHORIZED,
                 {"error": f"Add and save a {PROVIDERS[provider_id]['name']} API key in AI settings."},
             )
             return
         try:
-            custom_base = None
-            if provider_id == "custom" and isinstance(self.credential_store, JsonCredentialStore):
-                custom_base = validate_custom_api_base(self.credential_store.get_preferences()["customApiBase"])
             result = (call_openai(payload, api_key) if provider_id == "openai"
                       else call_gemini(payload, api_key) if provider_id == "gemini"
                       else call_anthropic(payload, api_key) if provider_id == "anthropic"

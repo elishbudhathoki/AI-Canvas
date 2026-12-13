@@ -404,7 +404,7 @@
     state.aiDraft = normalizeDraft(clone(snapshot.aiDraft || null));
     state.lastDraftError = "";
     if (!preserveProviderSettings) {
-      state.providerId = state.providerId || snapshot.providerId || "gemini";
+      state.providerId = savedDefaultWriter() || state.providerId || snapshot.providerId || "claude_cli";
       state.providerModels = {
         openai: "gpt-5.6-terra",
         gemini: "gemini-3.6-flash",
@@ -2383,7 +2383,10 @@
         });
         const result = await response.json();
         if (response.status === 404) throw new Error("Maps are unavailable in the running server. Restart AI Canvas, then try again.");
-        if (!response.ok) throw new Error(result.error || "Map generation failed.");
+        if (!response.ok) {
+          if (result.missingService) window.AICanvasStudio?.promptInstallService?.(result.missingService, result.error);
+          throw new Error(result.error || "Map generation failed.");
+        }
         for (const [index, map] of (result.maps || []).entries()) {
           const slot = pending.get(map.type);
           await addImage(map.dataUrl, `${sourceName.replace(/\.[^.]+$/, "")} - ${MAP_LABELS[map.type]} map.png`, {
@@ -3094,7 +3097,7 @@
       const response = await fetch("/api/health", { cache: "no-store" });
       if (!response.ok) throw new Error("Local drafting server unavailable");
       const health = await response.json();
-      const requestedProvider = state.providerId || els.providerInput.value;
+      const requestedProvider = state.providerId || savedDefaultWriter() || els.providerInput.value;
       state.providers = health.providers?.length ? health.providers : cloneProviderRegistry(FALLBACK_PROVIDERS);
       state.mockMode = Boolean(health.mockMode);
       els.projectsFolderPath.textContent = health.projectsFolder || "Project folder unavailable";
@@ -4510,7 +4513,7 @@
   let lastVideoPointer = null;
   let lastVideoOpenAt = 0;
   els.workspace.addEventListener("pointerdown", (event) => {
-    if (event.target.closest?.(".active-scope-canvas-badge")) return;
+    if (event.target.closest?.(".active-scope-canvas-badge, .empty-state, .selection-bar, .mode-hint")) return;
     if (event.button !== 0 || event.ctrlKey || event.metaKey || state.tool !== "select") return;
     const assetElement = event.target.closest?.(".asset");
     const asset = assetElement && findAsset(assetElement.dataset.assetId);
@@ -4535,7 +4538,7 @@
   }, { capture: true });
 
   els.workspace.addEventListener("pointerdown", (event) => {
-    if (event.target.closest?.(".active-scope-canvas-badge")) return;
+    if (event.target.closest?.(".active-scope-canvas-badge, .empty-state, .selection-bar, .mode-hint")) return;
     if (event.button === 1 || state.isSpaceDown || state.tool === "hand") {
       state.interaction = {
         type: "pan",
@@ -5834,7 +5837,12 @@
           }),
         });
         const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || "Video editing failed.");
+        if (!response.ok) {
+          if (result.missingService || /ffmpeg/i.test(result.error || "")) {
+            window.AICanvasStudio?.promptInstallService?.(result.missingService || "ffmpeg", result.error);
+          }
+          throw new Error(result.error || "Video editing failed.");
+        }
         if (!isCurrent()) return;
         if (replaceExisting) {
           const before = captureSnapshot();
@@ -6191,7 +6199,15 @@
       updatePendingPreview(job.id, videoJobStateLabel(job), job.state === "downloading" ? job.progress : undefined);
       renderVideoJobs();
       if (job.state === "ready") { addCompletedVideo(job); renderVideoJobs(); setStatus(`Video downloaded · ${formatVideoResolution(job.result.width, job.result.height)}`); return; }
-      if (["failed", "cancelled"].includes(job.state)) { removePendingPreview(job.id); setStatus(videoJobStateLabel(job)); return; }
+      if (["failed", "cancelled"].includes(job.state)) {
+        removePendingPreview(job.id);
+        setStatus(videoJobStateLabel(job));
+        if (job.state === "failed" && (job.missingService || /ffmpeg|yt-dlp/i.test(job.error || ""))) {
+          const svc = job.missingService || (/yt-dlp/i.test(job.error || "") ? "yt-dlp" : "ffmpeg");
+          window.AICanvasStudio?.promptInstallService?.(svc, job.error);
+        }
+        return;
+      }
     }
   }
 

@@ -42,21 +42,21 @@
 
   // ------------------------------------------------------------------ node types
   const TYPES = {
-    prompt: { title: "Prompt", icon: I.text, group: "Inputs", blurb: "Your words, sent to a writer or a generator", width: 260,
-      inputs: [], outputs: [{ id: "text", type: "text", label: "Text" }], defaults: { text: "" } },
+    genImage: { title: "Generate image", icon: I.gen, group: "Generate", blurb: "Any connected image model, ComfyUI included", width: 300,
+      inputs: [{ id: "prompt", type: "text", label: "Prompt" }, { id: "image", type: "image", label: "References", multi: true }],
+      outputs: [{ id: "image", type: "image", label: "Image" }], defaults: { model: "", aspect: "", count: 1 } },
+    genVideo: { title: "Generate video", icon: I.video, group: "Generate", blurb: "Text or image to video, any connected video model", width: 300,
+      inputs: [{ id: "prompt", type: "text", label: "Prompt" }, { id: "image", type: "image", label: "Start" }, { id: "video", type: "video", label: "Videos", multi: true }, { id: "audio", type: "audio", label: "Audio", multi: true }],
+      outputs: [{ id: "video", type: "video", label: "Video" }], defaults: { model: "", aspect: "16:9", mode: "" } },
     image: { title: "Image", icon: I.image, group: "Inputs", blurb: "A picture from your canvas or computer", width: 240,
       inputs: [], outputs: [{ id: "image", type: "image", label: "Image" }], defaults: { src: "", name: "", assetId: "" } },
     video: { title: "Video", icon: I.video, group: "Inputs", blurb: "A clip from your canvas or computer", width: 240,
       inputs: [], outputs: [{ id: "video", type: "video", label: "Video" }], defaults: { src: "", name: "", assetId: "", sourceFile: "" } },
+    prompt: { title: "Prompt", icon: I.text, group: "Inputs", blurb: "Your words, sent to a writer or a generator", width: 260,
+      inputs: [], outputs: [{ id: "text", type: "text", label: "Text" }], defaults: { text: "" } },
     writer: { title: "Prompt writer", icon: I.writer, group: "AI", blurb: "Your LLM turns ideas and references into one strong prompt", width: 280,
       inputs: [{ id: "text", type: "text", label: "Ideas", multi: true }, { id: "image", type: "image", label: "References", multi: true }],
       outputs: [{ id: "text", type: "text", label: "Prompt" }], defaults: { instruction: "" } },
-    genImage: { title: "Generate image", icon: I.gen, group: "AI", blurb: "Any connected image model, ComfyUI included", width: 300,
-      inputs: [{ id: "prompt", type: "text", label: "Prompt" }, { id: "image", type: "image", label: "References", multi: true }],
-      outputs: [{ id: "image", type: "image", label: "Image" }], defaults: { model: "auto", aspect: "", count: 1 } },
-    genVideo: { title: "Generate video", icon: I.video, group: "AI", blurb: "Text or image to video, any connected video model", width: 300,
-      inputs: [{ id: "prompt", type: "text", label: "Prompt" }, { id: "image", type: "image", label: "Start" }, { id: "video", type: "video", label: "Videos", multi: true }, { id: "audio", type: "audio", label: "Audio", multi: true }],
-      outputs: [{ id: "video", type: "video", label: "Video" }], defaults: { model: "auto", aspect: "16:9", mode: "" } },
     comfy: { title: "ComfyUI workflow", icon: I.comfy, group: "AI", blurb: "Run one of your local ComfyUI workflows", width: 280,
       inputs: [{ id: "prompt", type: "text", label: "Prompt" }, { id: "image", type: "image", label: "Image" }],
       outputs: [{ id: "media", type: "image", label: "Result" }], defaults: { workflowId: "" } },
@@ -207,13 +207,11 @@
     return S.catalogFor(kind).find((entry) => entry.id === value) || null;
   }
   const kindOf = (node) => (node.type === "genImage" ? "image" : "video");
-  function schemaFor(node, withImages) {
+  function schemaFor(node) {
     const kind = kindOf(node);
     const chosen = modelEntry(kind, node.data.model);
-    // Auto picks an image-capable model once images are wired, same as the prompt bar.
-    const images = withImages ?? graph.edges.some((edge) => edge.to.node === node.id && (edge.to.port === "image" || edge.to.port === "end"));
-    const entry = chosen || (S?.autoEntry ? S.autoEntry(kind, images) : null);
-    const opts = { auto: !chosen };
+    const entry = chosen || null;
+    const opts = { auto: false };
     const s = GP().caps(entry, kind, opts);
     s.opts = opts; s.chosen = chosen;
     return s;
@@ -264,8 +262,8 @@
     if (node.type !== "genImage" && node.type !== "genVideo") return "";
     const kind = kindOf(node);
     const chosen = modelEntry(kind, node.data.model);
-    if (chosen) return chosen.label;
-    return node.data.model && node.data.model !== "auto" ? String(node.data.model).replace(/^[^:]+:/, "") : `Auto${S?.autoEntry?.(kind, false) ? ` · ${S.autoEntry(kind, false).label}` : ""}`;
+    if (chosen) return S?.prettyModelName?.(chosen) || chosen.label;
+    return node.data.model && node.data.model !== "auto" ? String(node.data.model).replace(/^[^:]+:/, "") : "Select model";
   }
 
   // ------------------------------------------------------------------ graph helpers
@@ -324,10 +322,69 @@
     save(); notify();
     return true;
   }
+  // Connect all compatible selected nodes (e.g. Prompt + multiple Images) to a target node in one drag.
+  function connectBatchToTarget(sourceIds, targetId, primaryEdge = null) {
+    const target = nodeById(targetId);
+    if (!target) return 0;
+    const ordered = [...new Set(sourceIds)]
+      .filter((id) => id && id !== targetId && nodeById(id))
+      .map((id) => nodeById(id))
+      .sort((a, b) => (a.y - b.y) || (a.x - b.x));
+    if (!ordered.length) return 0;
+    pushUndo();
+    let added = 0;
+    const addOne = (fromId, fromPort, toPort) => {
+      if (!canConnect({ node: fromId, port: fromPort }, { node: target.id, port: toPort }, { quiet: true })) return false;
+      if (graph.edges.some((e) => e.from.node === fromId && e.from.port === fromPort && e.to.node === target.id && e.to.port === toPort)) return false;
+      const def = portDef(target, "in", toPort);
+      if (!def) return false;
+      if (!def.multi) graph.edges = graph.edges.filter((e) => !(e.to.node === target.id && e.to.port === toPort));
+      else if (def.max && incoming(target, toPort).length >= def.max) return false;
+      graph.edges.push({ id: uid("e"), from: { node: fromId, port: fromPort }, to: { node: target.id, port: toPort } });
+      added += 1;
+      return true;
+    };
+    const doneSources = new Set();
+    if (primaryEdge?.from?.node && primaryEdge?.from?.port && primaryEdge?.to?.port) {
+      if (addOne(primaryEdge.from.node, primaryEdge.from.port, primaryEdge.to.port)) doneSources.add(primaryEdge.from.node);
+    }
+    for (const src of ordered) {
+      if (doneSources.has(src.id)) continue;
+      const outs = portsOf(src).outputs || [];
+      for (const out of outs) {
+        const fits = (portsOf(target).inputs || []).filter((p) => p.type === out.type && canConnect({ node: src.id, port: out.id }, { node: target.id, port: p.id }, { quiet: true }));
+        const eligible = fits.filter((p) => !incoming(target, p.id).length || (p.multi && (!p.max || incoming(target, p.id).length < p.max)));
+        const openFirst = [...eligible.filter((p) => !incoming(target, p.id).length), ...eligible.filter((p) => incoming(target, p.id).length > 0)];
+        if (openFirst.length && addOne(src.id, out.id, openFirst[0].id)) {
+          doneSources.add(src.id);
+          break;
+        }
+      }
+    }
+    if (added > 0) {
+      markStale(target);
+      save();
+      notify();
+      if (added > 1) S?.toast?.(`Connected ${added} nodes to ${TYPES[target.type]?.title || "node"}`, { timeout: 1800 });
+    }
+    return added;
+  }
   // A wire dropped anywhere on a node connects to the first port that takes it (an empty one first).
   function dropWireOnNode(w, targetId) {
     const target = nodeById(targetId);
     if (!target || target.id === w.node) return false;
+    if (w.side === "out") {
+      const batch = w.selected?.length > 1 ? w.selected : (selected.has(w.node) && selected.size > 1 ? [...selected] : null);
+      if (batch) {
+        const ordered = [w.node, ...batch.filter((id) => id !== w.node)];
+        if (connectBatchToTarget(ordered, targetId) > 0) return true;
+      }
+    } else if (w.side === "in") {
+      if (selected.has(targetId) && selected.size > 1) {
+        const ordered = [targetId, ...[...selected].filter((id) => id !== targetId)];
+        if (connectBatchToTarget(ordered, w.node) > 0) return true;
+      }
+    }
     const { inputs, outputs } = portsOf(target);
     if (w.side === "out") {
       const fits = (inputs || []).filter((port) => port.type === w.type && canConnect({ node: w.node, port: w.port }, { node: target.id, port: port.id }));
@@ -457,6 +514,112 @@
     graph.col.y = snap16(graph.col.y + h + 48);
     return spot;
   }
+  function resolveRecipeModel(kind, recipe) {
+    if (!recipe) return "";
+    const direct = modelEntry(kind, recipe.model) || modelEntry(kind, recipe.modelId);
+    if (direct) return direct.id;
+    const list = S?.catalogFor?.(kind) || [];
+    const byName = list.find((e) => e.label === recipe.modelLabel || e.label === recipe.model || e.model === recipe.model);
+    return byName ? byName.id : "";
+  }
+  function recipeForAsset(asset) {
+    if (!asset) return null;
+    let r = null;
+    try { r = window.AICanvasRuns?.recipeFor?.(asset.id) || null; } catch { r = null; }
+    const g = asset.generation || null;
+    if (!r && !g) return null;
+    return {
+      kind: r?.kind || g?.kind || (asset.type === "video" ? "video" : "image"),
+      prompt: r?.prompt || g?.prompt || "",
+      model: r?.model || g?.modelId || g?.model || "",
+      modelLabel: r?.modelLabel || g?.model || "",
+      params: r?.params || g?.params || {},
+      mode: r?.mode || g?.mode || "",
+      referenceAssetIds: (r?.referenceAssetIds && r.referenceAssetIds.length ? r.referenceAssetIds : g?.referenceAssetIds) || [],
+      runId: r?.runId || g?.runId || "",
+    };
+  }
+  function buildGeneratedPipeline(asset, existingNode, bound) {
+    const recipe = recipeForAsset(asset);
+    if (!recipe) return false;
+    const refs = [...new Set((recipe.referenceAssetIds || []).filter((id) => id && id !== asset.id && A.findAsset(id)))];
+    if (!recipe.prompt && !refs.length && !recipe.model && !recipe.modelLabel) return false;
+    const kind = recipe.kind === "video" || asset.type === "video" ? "video" : "image";
+    const genType = kind === "video" ? "genVideo" : "genImage";
+    const refNodes = [];
+    for (const id of refs) {
+      let node = bound.get(id);
+      if (!node) {
+        const refAsset = A.findAsset(id);
+        if (!refAsset || (refAsset.type !== "image" && refAsset.type !== "video")) continue;
+        if (graph.hidden.includes(id)) graph.hidden = graph.hidden.filter((h) => h !== id);
+        const spot = columnSpot(refAsset);
+        node = makeMediaNode(refAsset, spot.x, spot.y);
+        bound.set(id, node);
+      }
+      refNodes.push(node);
+    }
+    const baseX = refNodes.length
+      ? snap16(Math.max(...refNodes.map((n) => n.x + mediaSize(assetOf(n)).w)) + 96)
+      : 320;
+    let baseY = refNodes.length ? snap16(Math.min(...refNodes.map((n) => n.y))) : 0;
+    const genX = snap16(baseX + TYPES.prompt.width + 96);
+    const busyAt = (x, y, w, h) => graph.nodes.some((n) => {
+      if (MEDIA.has(n.type)) return false;
+      const nw = TYPES[n.type]?.width || 280;
+      return x < n.x + nw + 32 && x + w + 32 > n.x && y < n.y + 260 && y + h + 32 > n.y;
+    });
+    while (busyAt(baseX, baseY, TYPES.prompt.width, 180) || busyAt(genX, baseY, TYPES[genType].width, 260)) {
+      baseY = snap16(baseY + 320);
+    }
+    const promptNode = addNode("prompt", baseX, baseY, { text: recipe.prompt || "" });
+    const genData = {
+      model: resolveRecipeModel(kind, recipe),
+      ...paramsToData(recipe.params),
+      fromRunId: recipe.runId || asset.generation?.runId || asset.id,
+    };
+    const gen = addNode(genType, genX, baseY, genData);
+    const imgRefs = refNodes.filter((n) => n.type === "image");
+    const vidRefs = refNodes.filter((n) => n.type === "video");
+    if (kind === "video") {
+      const s = schemaFor(gen);
+      let mode = recipe.mode && s.modes.includes(recipe.mode) ? recipe.mode : "";
+      if (!mode) {
+        if (vidRefs.length && s.modes.includes("refs")) mode = "refs";
+        else if (imgRefs.length > 2 && s.modes.includes("refs")) mode = "refs";
+        else if (imgRefs.length === 2) mode = s.modes.includes("firstlast") ? "firstlast" : s.modes.includes("refs") ? "refs" : s.modes.includes("first") ? "first" : "";
+        else if (imgRefs.length === 1) mode = s.modes.includes("first") ? "first" : "";
+      }
+      if (mode) gen.data.mode = mode;
+    }
+    const wire = (fromNode, fromPort, toNode, toPort) => {
+      if (graph.edges.some((e) => e.from.node === fromNode.id && e.from.port === fromPort && e.to.node === toNode.id && e.to.port === toPort)) return true;
+      if (!canConnect({ node: fromNode.id, port: fromPort }, { node: toNode.id, port: toPort }, { quiet: true })) return false;
+      const def = portDef(toNode, "in", toPort);
+      if (def && !def.multi) graph.edges = graph.edges.filter((e) => !(e.to.node === toNode.id && e.to.port === toPort));
+      else if (def?.multi && def.max && incoming(toNode, toPort).length >= def.max) return false;
+      graph.edges.push({ id: uid("e"), from: { node: fromNode.id, port: fromPort }, to: { node: toNode.id, port: toPort } });
+      return true;
+    };
+    wire(promptNode, "text", gen, "prompt");
+    const vMode = kind === "video" ? effectiveMode(gen) : "refs";
+    imgRefs.forEach((n, index) => {
+      const toPort = kind === "video" && vMode === "firstlast" && index === 1 ? "end" : "image";
+      wire(n, "image", gen, toPort);
+    });
+    vidRefs.forEach((n) => wire(n, "video", gen, "video"));
+    gen.status = "done";
+    gen.stale = false;
+    gen.meta = recipe.modelLabel || modelLabel(gen);
+    gen.out = { [kind]: { src: asset.src, name: asset.name || "", assetId: asset.id, sourceFile: asset.sourceFile || "", model: recipe.modelLabel || "" } };
+    linkResult(gen, asset.id, 0);
+    const outNode = graph.nodes.find((item) => MEDIA.has(item.type) && item.data.assetId === asset.id);
+    if (outNode) {
+      outNode.data.pipelineBuilt = true;
+      bound.set(asset.id, outNode);
+    }
+    return true;
+  }
   const assetSig = () => (A.state.assets || []).map((a) => `${a.id}|${a.type}|${(a.src || "").length}|${a.name || ""}|${(a.annotations || []).map((n) => (n.rawInstruction || "").length).join(",")}|${(a.videoInstruction || "").length}`).join(";");
   function syncAssets(force = false) {
     if (!loaded || !A || A.state.currentProject?.id !== projectId && projectId !== "none") return;
@@ -481,18 +644,47 @@
     }
     const bound = new Map();
     graph.nodes.forEach((node) => { if (MEDIA.has(node.type) && node.data.assetId) bound.set(node.data.assetId, node); });
+    // Pass 1: sync plain input/reference media assets first so generated pipelines can wire to them cleanly.
     assets.forEach((asset) => {
+      if (asset.generation) return;
       const node = bound.get(asset.id);
       if (node) {
         if (node.data.src !== asset.src || node.data.name !== (asset.name || "")) { node.data.src = asset.src; node.data.name = asset.name || ""; node.data.sourceFile = asset.sourceFile || ""; changed = true; }
       } else if (!graph.hidden.includes(asset.id)) {
         const spot = columnSpot(asset);
-        makeMediaNode(asset, spot.x, spot.y);
+        const made = makeMediaNode(asset, spot.x, spot.y);
+        bound.set(asset.id, made);
+        changed = structural = true;
+      }
+    });
+    // Pass 2: sync generated assets and auto-build their connected node pipeline when first appearing in Node view.
+    let builtPipeline = false;
+    assets.forEach((asset) => {
+      if (!asset.generation) return;
+      const node = bound.get(asset.id);
+      if (node) {
+        if (node.data.src !== asset.src || node.data.name !== (asset.name || "")) { node.data.src = asset.src; node.data.name = asset.name || ""; node.data.sourceFile = asset.sourceFile || ""; changed = true; }
+      }
+      if (graph.hidden.includes(asset.id)) return;
+      const runKey = asset.generation?.runId || "";
+      const hasLineage = node && graph.lineage.some((link) => link.to === node.id);
+      const hasRunGen = runKey && graph.nodes.some((n) => n.data?.fromRunId === runKey);
+      if (!node?.data?.pipelineBuilt && !hasLineage && !hasRunGen) {
+        if (buildGeneratedPipeline(asset, node, bound)) {
+          changed = structural = builtPipeline = true;
+          return;
+        }
+      }
+      if (!bound.has(asset.id)) {
+        const spot = columnSpot(asset);
+        const made = makeMediaNode(asset, spot.x, spot.y);
+        bound.set(asset.id, made);
         changed = structural = true;
       }
     });
     lastSig = `${assetSig()}#${graph.hidden.length}#${graph.nodes.length}`;
     if (structural) save();
+    if (builtPipeline) { needFit = true; maybeFit(); }
     notify(); // also refreshes notes badges
   }
   function showAllMedia() {
@@ -501,18 +693,24 @@
     syncAssets(true); save();
     S?.toast("Showing all canvas media", { timeout: 1600 });
   }
-  // A generator's result becomes a media node to its right, linked by a dashed lineage edge (not a data wire).
+  // A generator's result becomes a media node to its right, linked by a visible dashed lineage edge.
   function linkResult(gen, assetId, index = 0) {
     const asset = assetId ? A.findAsset(assetId) : null;
     if (!asset) return;
     const kids = graph.lineage.filter((link) => link.from === gen.id).length;
     const { h } = mediaSize(asset);
-    const x = snap16(gen.x + (TYPES[gen.type].width || 300) + 112), y = snap16(gen.y + (kids || index) * (h + 32));
+    const x = snap16(gen.x + (TYPES[gen.type].width || 300) + 112);
+    let y = snap16(gen.y + (kids || index) * (h + 32));
+    while (graph.nodes.some((item) => item.id !== gen.id && item.data?.assetId !== assetId && Math.abs(item.x - x) < 40 && Math.abs(item.y - y) < 40)) {
+      y = snap16(y + h + 32);
+    }
     let node = graph.nodes.find((item) => MEDIA.has(item.type) && item.data.assetId === assetId);
     if (node) { node.x = x; node.y = y; } else node = makeMediaNode(asset, x, y);
     graph.hidden = graph.hidden.filter((id) => id !== assetId);
     if (!graph.lineage.some((link) => link.from === gen.id && link.to === node.id)) graph.lineage.push({ id: uid("l"), from: gen.id, to: node.id });
     lastSig = "";
+    save();
+    notify();
   }
   function maybeFit() { if (needFit && loaded && els.view && !els.view.hidden && graph.nodes.length) { needFit = false; fitView(); } }
   function whenLoaded(fn) { if (loaded) fn(); else afterLoad.push(fn); }
@@ -555,7 +753,7 @@
       try { recipe = window.AICanvasRuns?.recipeFor?.(assetId) || null; } catch { recipe = null; }
       if (!recipe) {
         const g = asset.generation || {};
-        recipe = { kind: asset.type === "video" ? "video" : "image", prompt: g.prompt || "", model: g.model || "auto", params: {}, mode: "", referenceAssetIds: [] };
+        recipe = { kind: asset.type === "video" ? "video" : "image", prompt: g.prompt || "", model: g.model || "", params: {}, mode: "", referenceAssetIds: [] };
       }
       const kind = recipe.kind === "video" ? "video" : "image";
       pushUndo();
@@ -566,12 +764,11 @@
       const top = boxes.length ? Math.min(...boxes.map((node) => node.y)) : 0;
       const ox = snap16(right + 128), oy = snap16(top);
       const prompt = addNode("prompt", ox, oy, { text: recipe.prompt || "" });
-      const known = modelEntry(kind, recipe.model);
-      const data = { model: known ? recipe.model : "auto", ...paramsToData(recipe.params) };
+      const data = { model: resolveRecipeModel(kind, recipe), ...paramsToData(recipe.params) };
       if (recipe.mode) data.mode = recipe.mode;
       const gen = addNode(kind === "video" ? "genVideo" : "genImage", ox + 384, oy, data);
       const refs = [...new Set((recipe.referenceAssetIds || []).filter((id) => A.findAsset(id)))];
-      if (!refs.includes(assetId)) refs.unshift(assetId);
+      if (!refs.length) refs.push(assetId);
       if (kind === "video" && !recipe.mode) {
         const s = schemaFor(gen);
         gen.data.mode = s.modes.includes("first") ? "first" : "text";
@@ -599,12 +796,23 @@
   // Stop support: each runNode gets a token; stopping drops it, so a late result is ignored.
   const runTokens = new Map(); // nodeId -> token
   const nodeRunIds = new Map(); // nodeId -> Set of server run ids
+  const nodeDrafts = new Map(); // nodeId -> { id, controller }
   let halted = false;
   const stoppedErr = () => window.AICanvasRuns?.stoppedError?.() || Object.assign(new Error("Stopped"), { stopped: true });
   const isStopped = (error) => error && (error.stopped || error.name === "StoppedError" || error.name === "AbortError");
   function stopNode(node) {
     if (!node) return;
     runTokens.delete(node.id);
+    const draft = nodeDrafts.get(node.id);
+    if (draft) {
+      nodeDrafts.delete(node.id);
+      draft.controller.abort();
+      fetch(`/api/draft/${encodeURIComponent(draft.id)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      }).catch(() => {});
+    }
     const ids = [...(nodeRunIds.get(node.id) || [])];
     ids.forEach((id) => window.AICanvasRuns?.stop?.(id));
     if (!ids.length) S?.toast?.("Stopped", { timeout: 1500 });
@@ -706,14 +914,29 @@
     const kept = images.slice(0, 16);
     const urls = await imageDataUrls(kept);
     const references = urls.map((url, index) => ({ filename: `Image ${index + 1}`, instruction: kept[index]?.notes || "Use as a reference for the prompt.", imageDataUrl: url }));
-    const response = await fetch("/api/draft", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...A.draftPayloadBase(), objective, references }) });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "The prompt writer didn't answer.");
-    const prompt = String(result.finalPrompt || "").trim();
-    if (!prompt) throw new Error("The prompt writer returned nothing.");
-    node.out = { text: prompt };
-    node.meta = result.model || S.writerName();
+    const draftId = `draft-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+    const controller = new AbortController();
+    nodeDrafts.set(node.id, { id: draftId, controller });
+    try {
+      const response = await fetch("/api/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ ...A.draftPayloadBase(), draftId, objective, references }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (controller.signal.aborted || result.cancelled) throw stoppedErr();
+      if (!response.ok) throw new Error(result.error || "The prompt writer didn't answer.");
+      const prompt = String(result.finalPrompt || "").trim();
+      if (!prompt) throw new Error("The prompt writer returned nothing.");
+      node.out = { text: prompt };
+      node.meta = result.model || S.writerName();
+    } catch (error) {
+      if (controller.signal.aborted || isStopped(error)) throw stoppedErr();
+      throw error;
+    } finally {
+      if (nodeDrafts.get(node.id)?.id === draftId) nodeDrafts.delete(node.id);
+    }
   }
   async function placeResult(media, generation) {
     try {
@@ -730,12 +953,17 @@
     let images = [], videos = [], endItem = null;
     if (kind === "image") images = inputValues(node, "image").slice(0, s.imagesMax || 0);
     else if (mode === "first" || mode === "firstlast") images = inputValues(node, "image").slice(0, 1);
-    else if (mode === "refs") { images = inputValues(node, "image").slice(0, s.imagesMax || 16); videos = inputValues(node, "video"); }
+    else if (mode === "refs") {
+      images = inputValues(node, "image").slice(0, s.imagesMax || 16);
+      const vidMax = s.videosMax !== undefined ? s.videosMax : (s.videos ? 3 : 0);
+      videos = vidMax > 0 ? inputValues(node, "video").slice(0, vidMax) : [];
+    }
     if (mode === "firstlast") endItem = inputValues(node, "end")[0] || null;
     if ((mode === "first" || mode === "firstlast") && !images.length) throw new Error("Connect a Start frame first.");
     if (mode === "firstlast" && !endItem) throw new Error("Connect an End frame, or switch to First frame.");
     if (!prompt && !images.length && !videos.length) throw new Error("Connect a Prompt (or a reference image) first.");
     const entry = modelEntry(kind, node.data.model);
+    if (!entry) throw new Error("Select a model on this node before running.");
     const references = (await imageDataUrls(images)).map((url, index) => ({ name: `Image ${index + 1}`, imageDataUrl: url }));
     const endImage = endItem ? (await imageDataUrls([endItem]))[0] || "" : "";
     const videoReferences = videos.filter((item) => item.sourceFile).map((item) => ({ sourceFile: item.sourceFile, name: item.name }));
@@ -759,11 +987,12 @@
       ids.add(runId);
       try {
         if (live) live.requested = true;
+        const loras = isComfy ? ((node.data.loras || []).length ? node.data.loras : (S?.getComfyLoras?.() || [])) : [];
         const response = await fetch(isComfy ? `/api/projects/${encodeURIComponent(project.id)}/comfy/run` : `/api/projects/${encodeURIComponent(project.id)}/generate`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: live?.controller.signal,
           body: JSON.stringify(isComfy
-            ? { workflowId: entry.workflowId, prompt: sentPrompt, references, videoReferences, aspectRatio: node.data.aspect || "", runId }
-            : { kind, prompt: sentPrompt, references, videoReferences, model: node.data.model || "auto", aspectRatio: options.aspectRatio || "", options, runId,
+            ? { workflowId: entry.workflowId, prompt: sentPrompt, references, videoReferences, loras, aspectRatio: node.data.aspect || "", runId }
+            : { kind, prompt: sentPrompt, references, videoReferences, model: entry.id, aspectRatio: options.aspectRatio || "", options, runId,
                 ...(endImage ? { endImage } : {}) }) });
         const result = await response.json().catch(() => ({}));
         if (result.cancelled || live?.stopped || !alive()) throw stoppedErr();
@@ -805,8 +1034,9 @@
     let result;
     try {
       if (live) live.requested = true;
+      const loras = (node.data.loras || []).length ? node.data.loras : (S?.getComfyLoras?.() || []);
       const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}/comfy/run`, { method: "POST", headers: { "Content-Type": "application/json" }, signal: live?.controller.signal,
-        body: JSON.stringify({ workflowId: node.data.workflowId, prompt, references, videoReferences: [], runId }) });
+        body: JSON.stringify({ workflowId: node.data.workflowId, prompt, references, videoReferences: [], loras, runId }) });
       result = await response.json().catch(() => ({}));
       if (result.cancelled || live?.stopped || runTokens.get(node.id) !== token) throw stoppedErr();
       if (!response.ok) throw new Error(result.error || "ComfyUI didn't finish.");
@@ -1028,8 +1258,9 @@
   // ---- node bodies
   function AutoText({ node, placeholder, label }) {
     const ref = useRef(null);
-    useLayoutEffect(() => { const el = ref.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(300, el.scrollHeight)}px`; } });
+    useLayoutEffect(() => { const el = ref.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(160, el.scrollHeight)}px`; } });
     return h("textarea", { ref, className: "nodrag nowheel", rows: 3, value: node.data.text || "", placeholder, "aria-label": label,
+      onPointerDown: stop, onMouseDown: stop,
       onKeyDown: (e) => { e.stopPropagation(); if (e.key === "Escape") e.currentTarget.blur(); },
       onChange: (e) => { pushUndo(`text:${node.id}`); node.data.text = e.target.value; markStale(node); save(); notify(); } });
   }
@@ -1116,16 +1347,37 @@
   }
   function PromptBox({ node }) {
     const wired = graph.edges.find((edge) => edge.to.node === node.id && edge.to.port === "prompt");
+    const [expanded, setExpanded] = useState(false);
+    const ref = useRef(null);
+    useLayoutEffect(() => {
+      const el = ref.current;
+      if (el) { el.style.height = "auto"; el.style.height = `${Math.min(96, el.scrollHeight)}px`; }
+    });
     if (wired) {
       const from = nodeById(wired.from.node);
-      return h("div", { className: "node-prompt from" }, `Prompt from ${from?.data.title || TYPES[from?.type]?.title || "node"}`);
+      const fromTitle = from?.data.title || TYPES[from?.type]?.title || "node";
+      const upstreamText = inputValues(node, "prompt").join("\n\n").trim();
+      const emptyHint = from?.type === "writer" ? `Run ${fromTitle} to populate this prompt…` : `Edit text inside ${fromTitle}…`;
+      const isLong = upstreamText.length > 120 || upstreamText.split("\n").length > 3;
+      const focusUpstream = (e) => {
+        stop(e);
+        if (!from) return;
+        selected = new Set([from.id]); inspecting = from.id; notify();
+        centerOn(from, Math.max(RF?.getZoom?.() || 1, 0.9));
+      };
+      return h("div", { className: "node-prompt is-wired" },
+        h("div", { className: "node-prompt-head" },
+          h("button", { type: "button", className: "node-prompt-badge node-prompt-jump nodrag", title: `Select & jump to ${fromTitle}`, onPointerDown: stop, onClick: focusUpstream }, `From ${fromTitle} · locked`),
+          isLong ? h("button", { type: "button", className: "node-prompt-toggle nodrag", onPointerDown: stop, onClick: (e) => { stop(e); setExpanded((v) => !v); } }, expanded ? "Less" : "Expand") : null),
+        upstreamText
+          ? h("div", { className: `node-prompt-preview${expanded ? " expanded nowheel nodrag" : ""}`, title: expanded ? "" : upstreamText, onPointerDown: expanded ? stop : undefined }, upstreamText)
+          : h("div", { className: "node-prompt-preview empty" }, emptyHint));
     }
-    const ref = useRef(null);
-    useLayoutEffect(() => { const el = ref.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(220, el.scrollHeight)}px`; } });
     const key = node.type === "writer" ? "instruction" : "prompt";
     return h("div", { className: "node-prompt" }, h("textarea", { ref, className: "nodrag nowheel", rows: 2, value: node.data[key] || "",
       placeholder: node.type === "writer" ? "What should the prompt do?" : node.type === "genVideo" ? "Describe the shot…" : "Describe the image…",
       "aria-label": "Prompt",
+      onPointerDown: stop, onMouseDown: stop,
       onKeyDown: (e) => { e.stopPropagation(); if (e.key === "Escape") e.currentTarget.blur(); if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); runFrom(node); } },
       onChange: (e) => { pushUndo(`${key}:${node.id}`); node.data[key] = e.target.value; markStale(node); save(); notify(); } }));
   }
@@ -1141,17 +1393,39 @@
       (item.kind || item.port) === "video" ? h(Vid, { src: item.src }) : h("img", { src: item.src, alt: "", loading: "lazy", decoding: "async", draggable: false }),
       h("b", null, label(item.port, index)))), items.length > 8 ? h("span", { className: "node-ref more" }, `+${items.length - 8}`) : null);
   }
+  function NodeLoraPicker({ node }) {
+    const available = S?.comfyLoras?.() || [];
+    const active = Array.isArray(node.data.loras) ? node.data.loras : [];
+    if (!available.length && !active.length) return null;
+    return h("div", { className: "node-lora-box" },
+      active.length ? h("div", { className: "node-lora-chips" }, active.map((l, idx) =>
+        h("span", { key: `${l.name}-${idx}`, className: "node-lora-chip" },
+          `${String(l.name).split("/").pop().replace(/\.safetensors$/i, "")} · ${(l.strength ?? 0.8)}`,
+          h("button", { type: "button", title: "Remove LoRA", onClick: (e) => { stop(e); pushUndo(); node.data.loras = active.filter((_, i) => i !== idx); markStale(node); save(); notify(); } }, "×")))) : null,
+      available.length ? h("select", { value: "", onChange: (e) => {
+        const name = e.target.value;
+        e.target.value = "";
+        if (!name || active.some((x) => x.name === name)) return;
+        pushUndo();
+        node.data.loras = [...active, { name, strength: 0.8 }];
+        markStale(node); save(); notify();
+      } }, h("option", { value: "" }, "+ Add LoRA…"), available.map((name) => h("option", { key: name, value: name }, name))) : null);
+  }
   function Controls({ node, solo }) {
     if (node.type === "genImage" || node.type === "genVideo") {
+      const s = schemaFor(node);
+      const isComfy = s?.entry?.provider === "comfyui";
       return solo
-        ? h("div", { className: "node-controls nodrag nowheel" }, h(ModelSelect, { node }), h(ParamBox, { node }))
+        ? h("div", { className: "node-controls nodrag nowheel" }, h(ModelSelect, { node }), h(ParamBox, { node }), isComfy ? h(NodeLoraPicker, { node }) : null)
         : h("div", { className: "node-summary" }, summaryOf(node) || modelLabel(node));
     }
     if (node.type === "comfy") {
       const workflows = S?.comfyWorkflows() || [];
       return workflows.length
-        ? h("div", { className: "node-controls nodrag nowheel" }, h("select", { value: node.data.workflowId || "", onChange: (e) => { pushUndo(); node.data.workflowId = e.target.value; markStale(node); save(); notify(); } },
-          h("option", { value: "" }, "Choose a workflow…"), workflows.map((w) => h("option", { key: w.id, value: w.id }, w.name))))
+        ? h("div", { className: "node-controls nodrag nowheel" },
+          h("select", { value: node.data.workflowId || "", onChange: (e) => { pushUndo(); node.data.workflowId = e.target.value; markStale(node); save(); notify(); } },
+            h("option", { value: "" }, "Choose a workflow…"), workflows.map((w) => h("option", { key: w.id, value: w.id }, w.name))),
+          h(NodeLoraPicker, { node }))
         : null;
     }
     return null;
@@ -1204,7 +1478,7 @@
   // ---- inspector
   const field = (label, inner) => h("div", { className: "insp-field" }, h("span", { className: "micro" }, label), inner);
   function ModelSelect({ node }) {
-    const kind = kindOf(node), current = node.data.model;
+    const kind = kindOf(node), current = node.data.model && node.data.model !== "auto" ? node.data.model : "";
     const entries = S ? S.catalogFor(kind).filter((entry) => S.isAvailable(entry)) : [];
     const groups = new Map();
     entries.forEach((entry) => {
@@ -1212,11 +1486,14 @@
       if (!groups.has(group)) groups.set(group, []);
       groups.get(group).push(entry);
     });
-    const auto = S?.autoEntry(kind, false);
-    return h("select", { className: "nodrag nowheel", value: current || "auto", onChange: (e) => applyModel(node, e.target.value) },
-      current && current !== "auto" && !entries.some((entry) => entry.id === current) ? h("option", { value: current }, `${current.replace(/^[^:]+:/, "")} (not available right now)`) : null,
-      h("option", { value: "auto" }, `Auto${auto ? ` · ${auto.label}` : ""}`),
-      [...groups.entries()].map(([group, list]) => h("optgroup", { key: group, label: group }, list.map((entry) => h("option", { key: entry.id, value: entry.id }, entry.label)))));
+    return h("select", { className: "nodrag nowheel", value: current, onChange: (e) => applyModel(node, e.target.value) },
+      current && !entries.some((entry) => entry.id === current) ? h("option", { value: current }, `${current.replace(/^[^:]+:/, "")} (not available right now)`) : null,
+      h("option", { value: "" }, "Select model…"),
+      [...groups.entries()].map(([group, list]) => h("optgroup", { key: group, label: group }, list.map((entry) => {
+        const price = window.AICanvasRuns?.pickerPrice?.(entry) || "";
+        const title = S?.prettyModelName?.(entry) || entry.label;
+        return h("option", { key: entry.id, value: entry.id }, price ? `${title} · ${price}` : title);
+      }))));
   }
   // GenParams renders the model-aware controls into this div (no framework); remounted when node/model/undo changes.
   // Live price next to Run (shared AICanvasRuns.quote -> /api/estimate); empty when unknown.
@@ -1339,8 +1616,13 @@
       const node = addNode(type, menu.world.x, menu.world.y - 30, seed);
       if (wire) {
         if (wire.side === "out") {
-          const port = portsOf(node).inputs.find((item) => item.type === wire.type);
-          if (port) connect({ node: wire.node, port: wire.port }, { node: node.id, port: port.id });
+          if (wire.selected?.length > 1) {
+            const ordered = [wire.node, ...wire.selected.filter((id) => id !== wire.node)];
+            connectBatchToTarget(ordered, node.id);
+          } else {
+            const port = portsOf(node).inputs.find((item) => item.type === wire.type);
+            if (port) connect({ node: wire.node, port: wire.port }, { node: node.id, port: port.id });
+          }
         } else {
           const out = portsOf(node).outputs[0];
           if (out) connect({ node: node.id, port: out.id }, { node: wire.node, port: wire.port });
@@ -1351,7 +1633,7 @@
       if (MEDIA.has(type)) setTimeout(() => uiApi.picker?.(node, null), 60);
       void def;
     };
-    const groups = ["Inputs", "AI", "Other"];
+    const groups = ["Generate", "Inputs", "AI", "Other"];
     return h("div", { className: "node-menu", style: { left: clamp(menu.x, 8, els.view.clientWidth - 280), top: clamp(menu.y, 8, els.view.clientHeight - 390) }, onPointerDown: stop, onMouseDown: stop },
       h("input", { type: "search", autoFocus: true, placeholder: wire ? "Connect to…" : "Add a node…", "aria-label": "Search nodes", value: q,
         onChange: (e) => { setQ(e.target.value); setActive(0); },
@@ -1464,7 +1746,10 @@
         return { id: edge.id, source: edge.from.node, sourceHandle: edge.from.port, target: edge.to.node, targetHandle: edge.to.port, selected: selectedEdge === edge.id,
           animated: src?.status === "running", className: active ? "active" : "", reconnectable: true };
       }),
-      ...graph.lineage.map((link) => ({ id: link.id, source: link.from, sourceHandle: "lineage", target: link.to, targetHandle: "lineage", className: "lineage", selectable: false, focusable: false, deletable: false, reconnectable: false })),
+      ...graph.lineage.map((link) => {
+        const active = selected.has(link.from) || selected.has(link.to);
+        return { id: link.id, source: link.from, sourceHandle: "lineage", target: link.to, targetHandle: "lineage", className: active ? "lineage active" : "lineage", selectable: false, focusable: false, deletable: false, reconnectable: false };
+      }),
     ];
 
     const onNodesChange = (changes) => {
@@ -1540,8 +1825,21 @@
         selectionOnDrag: true, selectionMode: X.SelectionMode?.Partial || "partial", panOnDrag: [1, 2], panActivationKeyCode: "Space",
         zoomOnDoubleClick: false, selectNodesOnDrag: true, edgesReconnectable: true, connectionRadius: 28,
         isValidConnection: (c) => c.sourceHandle !== "lineage" && c.targetHandle !== "lineage" && canConnect({ node: c.source, port: c.sourceHandle }, { node: c.target, port: c.targetHandle }),
-        onConnect: (c) => connect({ node: c.source, port: c.sourceHandle }, { node: c.target, port: c.targetHandle }),
-        onConnectStart: (_, state) => { wiring = wireOf(state); notify(); },
+        onConnect: (c) => {
+          const batch = wiring?.selected?.length > 1 ? wiring.selected : (selected.has(c.source) && selected.size > 1 ? [...selected] : null);
+          if (batch) {
+            const ordered = [c.source, ...batch.filter((id) => id !== c.source)];
+            connectBatchToTarget(ordered, c.target, { from: { node: c.source, port: c.sourceHandle }, to: { node: c.target, port: c.targetHandle } });
+            return;
+          }
+          connect({ node: c.source, port: c.sourceHandle }, { node: c.target, port: c.targetHandle });
+        },
+        onConnectStart: (_, state) => {
+          const w = wireOf(state);
+          if (w) w.selected = selected.has(w.node) && selected.size > 1 ? [...selected] : [];
+          wiring = w;
+          notify();
+        },
         onConnectEnd: (event, state) => {
           const w = wiring; wiring = null; notify();
           if (!w || state?.isValid) return;
