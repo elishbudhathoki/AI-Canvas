@@ -649,7 +649,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--line-strong
 .annotation-input-save:hover { filter: brightness(1.06); }
 
 /* ------------------------------------------------------------------ minimal bottom text notifications */
-.toasts { position: fixed; z-index: 95; bottom: 14px; left: 16px; top: auto; right: auto !important; display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 4px; width: auto; max-width: min(380px, calc(100vw - 32px)); pointer-events: none; }
+.toasts { position: fixed; z-index: 95; bottom: 14px; left: 16px; top: auto; right: auto !important; display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 4px; width: auto; max-width: min(480px, calc(100vw - 32px)); pointer-events: none; }
 .toast { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid rgba(255, 255, 255, .07); border-radius: 999px; background: rgba(14, 14, 18, .76); color: var(--ink-2); font-size: 11.5px; line-height: 1.3; pointer-events: auto; backdrop-filter: blur(8px); animation: toast-in .18s var(--ease); transition: opacity .16s, transform .16s; max-width: 100%; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .toast.leaving { opacity: 0; transform: translateY(3px); }
@@ -685,7 +685,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--line-strong
 .toast.busy .toast-icon { width: 13px; height: 13px; }
 .toast-copy { display: flex; align-items: baseline; gap: 5px; min-width: 0; overflow: hidden; }
 .toast-copy strong { color: var(--ink); font-size: 11.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
-.toast-copy span { color: var(--ink-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+.toast-copy span { color: var(--ink-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
 .toast-copy span:empty { display: none; }
 .toast-actions { display: inline-flex; flex: none; gap: 4px; margin-left: 2px; }
 .toast-actions:empty { display: none; }
@@ -2071,7 +2071,7 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--f
 .pop-locked-group summary:hover { color: var(--ink-2); }
 #popover.is-model-picker { width: auto !important; max-height: none !important; overflow: visible !important; background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; backdrop-filter: none !important; z-index: 80; }
 .mp-shell { position: relative; display: flex; align-items: flex-start; }
-.mp-card { width: 304px; max-height: min(520px, calc(100vh - 130px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-l); background: var(--surface-1); box-shadow: var(--shadow); }
+.mp-card { width: 304px; min-height: min(320px, calc(100vh - 180px)); max-height: min(520px, calc(100vh - 130px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-l); background: var(--surface-1); box-shadow: var(--shadow); }
 .mp-search-wrap { flex: none; display: flex; align-items: center; gap: 6px; padding: 10px 10px 8px; border-bottom: 1px solid var(--line); }
 .mp-search-ico { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--ink-3); stroke-width: 1.9; stroke-linecap: round; margin-left: 4px; }
 .mp-search { flex: 1; min-width: 0; height: 30px; border: 0; background: transparent; color: var(--ink); font-size: 13px; outline: 0; }
@@ -2102,7 +2102,8 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--f
 .mp-flyout.flip-left::before { left: auto; right: -14px; }
 .mp-flyout-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .mp-model-row { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-s); border: 1px solid transparent; }
-.mp-model-row:hover { background: var(--surface-2); }
+.mp-model-row:hover, .mp-model-row.kb-active { background: var(--surface-2); }
+.mp-model-row.kb-active { border-color: var(--line); }
 .mp-model-row.selected { background: var(--surface-3); border-color: var(--line-strong); }
 .mp-model-row.locked { opacity: .6; }
 .mp-model-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }

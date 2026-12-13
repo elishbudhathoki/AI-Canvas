@@ -5838,7 +5838,7 @@
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
-          if (result.missingService || /ffmpeg/i.test(result.error || "")) {
+          if (result.missingService || /ffmpeg is (?:not installed|required|missing)/i.test(result.error || "")) {
             window.AICanvasStudio?.promptInstallService?.(result.missingService || "ffmpeg", result.error);
           }
           throw new Error(result.error || "Video editing failed.");
@@ -6133,12 +6133,23 @@
       return;
     }
     const pending = state.pendingPreviews.get(job.id);
-    addVideo(job.result.src, job.result.name, {
-      mimeType: job.result.mimeType, sourceFile: job.result.sourceFile, sourceUrl: job.result.sourceUrl,
-      sourceTitle: job.result.title, sourceExtractor: job.result.extractor, retrievedAt: job.result.retrievedAt,
-      x: pending?.x, y: pending?.y, pendingKey: job.id,
-      onReady: () => removePendingPreview(job.id), onError: () => removePendingPreview(job.id),
-    });
+    const isImage = job.result.kind === "image" || String(job.result.mimeType || "").startsWith("image/");
+    if (isImage) {
+      addImage(job.result.src, job.result.name, {
+        x: pending?.x,
+        y: pending?.y,
+        pendingKey: job.id,
+        sourceFile: job.result.sourceFile,
+        strictLoad: true,
+      }).finally(() => removePendingPreview(job.id));
+    } else {
+      addVideo(job.result.src, job.result.name, {
+        mimeType: job.result.mimeType, sourceFile: job.result.sourceFile, sourceUrl: job.result.sourceUrl,
+        sourceTitle: job.result.title, sourceExtractor: job.result.extractor, retrievedAt: job.result.retrievedAt,
+        x: pending?.x, y: pending?.y, pendingKey: job.id,
+        onReady: () => removePendingPreview(job.id), onError: () => removePendingPreview(job.id),
+      });
+    }
     job.added = true;
   }
 
@@ -6198,13 +6209,22 @@
       Object.assign(job, latest);
       updatePendingPreview(job.id, videoJobStateLabel(job), job.state === "downloading" ? job.progress : undefined);
       renderVideoJobs();
-      if (job.state === "ready") { addCompletedVideo(job); renderVideoJobs(); setStatus(`Video downloaded · ${formatVideoResolution(job.result.width, job.result.height)}`); return; }
+      if (job.state === "ready") {
+        addCompletedVideo(job);
+        renderVideoJobs();
+        const isImage = job.result?.kind === "image" || String(job.result?.mimeType || "").startsWith("image/");
+        setStatus(isImage ? `Image downloaded · ${job.result?.name || ""}` : `Video downloaded · ${formatVideoResolution(job.result.width, job.result.height)}`);
+        return;
+      }
       if (["failed", "cancelled"].includes(job.state)) {
         removePendingPreview(job.id);
         setStatus(videoJobStateLabel(job));
-        if (job.state === "failed" && (job.missingService || /ffmpeg|yt-dlp/i.test(job.error || ""))) {
-          const svc = job.missingService || (/yt-dlp/i.test(job.error || "") ? "yt-dlp" : "ffmpeg");
-          window.AICanvasStudio?.promptInstallService?.(svc, job.error);
+        if (job.state === "failed") {
+          if (job.missingService) {
+            window.AICanvasStudio?.promptInstallService?.(job.missingService, job.error);
+          } else if (job.error) {
+            window.AICanvasStudio?.toast?.("Link import failed", { tone: "error", body: job.error });
+          }
         }
         return;
       }

@@ -853,7 +853,35 @@
       const card = p.querySelector(".mp-card");
       let activeFamilyId = null;
       let showingLocked = false;
+      let searchIdx = 0;
       search.focus();
+      requestAnimationFrame(() => { if (p.isConnected && !p.hidden) search.focus(); });
+
+      const normSearch = (s) => String(s || "")
+        .toLowerCase()
+        .replace(/(\d+)p(\d+)/g, "$1.$2")
+        .replace(/[_/\-]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      const scoreModelMatch = (entry, qNorm, tokens, activeSource) => {
+        const pretty = normSearch(prettyModelName(entry));
+        const fam = normSearch(modelFamilyInfo(entry).name);
+        const prov = normSearch(entry.source === "mcp" ? (entry.group || connectionName(entry.provider)) : connectionName(entry.provider));
+        const rawBlob = normSearch([
+          pretty, fam, prov, entry.label, entry.model, entry.provider, entry.group, entry.tool,
+          entry.description, modelMetaLine(entry), ...(Array.isArray(entry.tags) ? entry.tags : []),
+        ].join(" "));
+        const dotless = rawBlob.replace(/\./g, "");
+        if (!tokens.length || !tokens.every((t) => rawBlob.includes(t) || dotless.includes(t.replace(/\./g, "")))) return null;
+        let score = isAvailable(entry) ? 1000 : 0;
+        if (activeSource !== "all" && entry.provider === activeSource) score += 200;
+        if (pretty === qNorm || fam === qNorm) score += 500;
+        else if (pretty.startsWith(qNorm) || fam.startsWith(qNorm)) score += 300;
+        else if (pretty.includes(qNorm)) score += 180;
+        else if (rawBlob.includes(qNorm)) score += 80;
+        return score;
+      };
 
       const bindModelClicks = (scope) => {
         scope.querySelectorAll("[data-pin-model]").forEach((btn) => btn.addEventListener("click", (ev) => {
@@ -901,18 +929,24 @@
       };
 
       const renderList = () => {
-        const q = search.value.trim().toLowerCase();
+        const qRaw = search.value.trim();
+        const qNorm = normSearch(qRaw);
+        const tokens = qNorm.split(" ").filter(Boolean);
         const scopedReady = sourceFilter === "all" ? ready : ready.filter((e) => e.provider === sourceFilter);
-        if (q) {
+        if (qRaw) {
           flyout.hidden = true;
           activeFamilyId = null;
-          const allMatches = [...scopedReady, ...locked].filter((e) => {
-            const hay = `${prettyModelName(e)} ${e.label} ${e.model} ${e.provider} ${e.group || ""} ${e.tool || ""} ${(e.tags || []).join(" ")}`.toLowerCase();
-            return hay.includes(q);
-          });
-          listEl.innerHTML = allMatches.length
-            ? allMatches.slice(0, 40).map((e) => renderModelRow(e, { showSource: true, lockRow: !isAvailable(e) })).join("")
-            : `<p class="mp-empty">No models match “${esc(search.value.trim())}”.</p>`;
+          const ranked = [...ready, ...locked]
+            .map((e) => ({ e, s: scoreModelMatch(e, qNorm, tokens, sourceFilter) }))
+            .filter((item) => item.s !== null)
+            .sort((a, b) => b.s - a.s || prettyModelName(a.e).localeCompare(prettyModelName(b.e)));
+          const shown = ranked.slice(0, 60).map((item) => item.e);
+          searchIdx = Math.max(0, Math.min(searchIdx, Math.max(0, shown.length - 1)));
+          listEl.innerHTML = shown.length
+            ? `<div class="mp-sec">${ranked.length} result${ranked.length === 1 ? "" : "s"}</div>`
+              + shown.map((e) => renderModelRow(e, { showSource: true, lockRow: !isAvailable(e) })).join("")
+            : `<p class="mp-empty">No models match “${esc(qRaw)}”.</p>`;
+          listEl.querySelectorAll(".mp-model-row").forEach((row, idx) => row.classList.toggle("kb-active", idx === searchIdx));
           bindModelClicks(listEl);
           return;
         }
@@ -982,7 +1016,37 @@
         ev.currentTarget.classList.toggle("on", showingLocked);
         renderList();
       });
-      search.addEventListener("input", renderList);
+      const onSearchUpdate = () => { searchIdx = 0; renderList(); };
+      search.addEventListener("input", onSearchUpdate);
+      search.addEventListener("search", onSearchUpdate);
+      search.addEventListener("keydown", (ev) => {
+        if (ev.ctrlKey || ev.metaKey) return;
+        const hasQuery = Boolean(search.value.trim());
+        const rows = [...listEl.querySelectorAll(".mp-model-row")];
+        if (ev.key === "Escape") {
+          if (search.value) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            search.value = "";
+            searchIdx = 0;
+            renderList();
+          }
+          return;
+        }
+        ev.stopPropagation();
+        if (!hasQuery || !rows.length) return;
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+          ev.preventDefault();
+          const step = ev.key === "ArrowDown" ? 1 : -1;
+          searchIdx = (searchIdx + step + rows.length) % rows.length;
+          rows.forEach((row, idx) => row.classList.toggle("kb-active", idx === searchIdx));
+          rows[searchIdx]?.scrollIntoView({ block: "nearest" });
+        } else if (ev.key === "Enter") {
+          ev.preventDefault();
+          const btn = rows[searchIdx]?.querySelector(".mp-model-btn") || rows[0]?.querySelector(".mp-model-btn");
+          btn?.click();
+        }
+      });
       p.querySelector("[data-refresh-models]")?.addEventListener("click", async (ev) => {
         const btn = ev.currentTarget;
         btn.disabled = true; btn.classList.add("spinning");

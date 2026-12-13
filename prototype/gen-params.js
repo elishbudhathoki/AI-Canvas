@@ -128,7 +128,9 @@
     if (c.resolution) {
       const ratioCount = c.resolution.filter((v) => parseRatio(v) !== null).length;
       if (ratioCount > 0 && ratioCount * 2 >= c.resolution.length) {
-        out.push({ id: "resolution", key: "resolution", type: "aspect", label: "Resolution", values: sortAspectValues(c.resolution), default: d.resolution });
+        const colonRatioCount = c.resolution.filter((v) => /^\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?$/.test(String(v || "").trim())).length;
+        const label = colonRatioCount * 2 >= c.resolution.length ? "Aspect ratio" : "Resolution";
+        out.push({ id: "resolution", key: "resolution", type: "aspect", label, values: sortAspectValues(c.resolution), default: d.resolution });
       } else {
         out.push({ id: "resolution", key: "resolution", type: c.resolution.length > 4 ? "chips" : "segmented", label: "Resolution", values: c.resolution, default: d.resolution });
       }
@@ -145,7 +147,7 @@
 
   function defaults(entry, kind, opts) {
     const c = caps(entry, kind, opts);
-    const d = { aspect: c.kind === "video" && (!c.aspect || c.aspect.includes("16:9")) ? "16:9" : "", resolution: c.resolution?.[0] || "", duration: 0, audio: c.audio === "forced",
+    const d = { aspect: c.kind === "video" && (c.aspect ? c.aspect.includes("16:9") : !c.hasSchema) ? "16:9" : "", resolution: c.resolution?.[0] || "", duration: 0, audio: c.audio === "forced",
       seedFixed: false, seed: "", negative: "", quality: c.quality?.[0] || "", count: 1, mode: c.modes[0] || "" };
     if (c.duration) d.duration = c.duration.values ? c.duration.values.reduce((a, b) => (Math.abs(b - 5) < Math.abs(a - 5) ? b : a)) : clamp(5, c.duration.min, c.duration.max);
     return d;
@@ -156,8 +158,9 @@
     const c = caps(entry, kind, opts);
     const d = defaults(entry, kind, opts);
     const v = { ...d, ...values };
-    if (c.aspect && v.aspect && !c.aspect.includes(v.aspect)) v.aspect = d.aspect;
-    if (!c.aspect && !c.hasSchema) v.aspect = ASPECTS.includes(v.aspect) ? v.aspect : "";
+    if (c.aspect) { if (v.aspect && !c.aspect.includes(v.aspect)) v.aspect = d.aspect; }
+    else if (c.hasSchema) v.aspect = "";
+    else v.aspect = ASPECTS.includes(v.aspect) ? v.aspect : "";
     if (c.resolution) { if (!c.resolution.includes(v.resolution)) v.resolution = c.resolution[0]; } else v.resolution = "";
     if (c.duration) {
       const n = Number(v.duration);
@@ -179,7 +182,7 @@
     const c = caps(entry, kind, opts);
     const v = normalize(entry, values, kind, opts);
     const o = {};
-    if (v.aspect && (!c.aspect || c.aspect.includes(v.aspect))) o.aspectRatio = v.aspect;
+    if (v.aspect && (c.aspect ? c.aspect.includes(v.aspect) : !c.hasSchema)) o.aspectRatio = v.aspect;
     if (c.resolution?.length && v.resolution) o.resolution = v.resolution;
     if (c.duration) o.duration = v.duration;
     if (c.audio === "forced") o.generateAudio = true;
@@ -227,11 +230,12 @@
 .gp-ar-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 5px; }
 .gp-ar-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 7px 4px 6px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink-2, #a1a1a1); cursor: pointer; font: 450 11px/1 var(--font, system-ui); font-variant-numeric: tabular-nums; transition: background .14s ease-out, color .14s ease-out, border-color .14s ease-out; }
 .gp-ar-tile:hover { background: var(--surface-2, #1b1b1b); border-color: var(--line, rgba(255,255,255,.1)); color: var(--ink, #ededed); }
-.gp-ar-tile.on { background: var(--surface-3, rgba(255,255,255,.12)); border-color: var(--line-strong, rgba(255,255,255,.24)); color: var(--fg, #fff); font-weight: 600; }
+.gp-ar-tile.on { background: var(--fg, #fff); border-color: var(--fg, #fff); color: var(--on-fg, #0a0a0a); font-weight: 600; }
 .gp-ar-frame { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; }
 .gp-ar-box { display: block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; opacity: .78; }
-.gp-ar-tile.on .gp-ar-box { opacity: 1; background: rgba(255,255,255,.14); }
-.gp-ar-tile.on .gp-ar-auto { color: var(--fg, #fff); }
+.gp-ar-tile.on .gp-ar-box { opacity: 1; background: rgba(0,0,0,.08); }
+.gp-ar-tile.on .gp-ar-auto { color: var(--on-fg, #0a0a0a); }
+.gp-ar-tile.on .gp-ar-auto rect[fill] { fill: var(--fg, #fff); }
 .gp-slider { display: flex; align-items: center; gap: 12px; }
 .gp-slider input[type=range] { flex: 1; min-width: 0; height: 20px; margin: 0; accent-color: #fff; background: transparent; }
 .gp-slider output { min-width: 34px; color: var(--ink, #ededed); text-align: right; font-variant-numeric: tabular-nums; }

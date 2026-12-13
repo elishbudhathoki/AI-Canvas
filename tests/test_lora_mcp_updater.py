@@ -947,6 +947,54 @@ class WriterPreservationAndExplicitModelTests(unittest.TestCase):
             httpd.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_model_picker_search_matches_families_tokens_cross_provider_and_keyboard(self) -> None:
+        studio = (PROTOTYPE / "studio.js").read_text(encoding="utf-8")
+        css = (PROTOTYPE / "studio.css").read_text(encoding="utf-8")
+        self.assertIn("const normSearch = (s)", studio)
+        self.assertIn("const scoreModelMatch = (entry, qNorm, tokens, activeSource)", studio)
+        self.assertIn("modelFamilyInfo(entry).name", studio)
+        self.assertIn("connectionName(entry.provider)", studio)
+        self.assertIn("tokens.every(", studio)
+        # Search spans all ready + locked providers, not trapped inside sourceFilter
+        self.assertIn("const ranked = [...ready, ...locked]", studio)
+        self.assertIn('search.addEventListener("search", onSearchUpdate);', studio)
+        self.assertIn('ev.key === "ArrowDown" || ev.key === "ArrowUp"', studio)
+        self.assertIn('ev.key === "Enter"', studio)
+        self.assertIn("min-height: min(320px, calc(100vh - 180px));", css)
+        self.assertIn(".mp-model-row.kb-active", css)
+
+    def test_gen_params_clears_stale_aspect_when_schema_only_has_ratio_resolution(self) -> None:
+        node = shutil.which("node")
+        self.assertTrue(node, "node must be available on PATH")
+        script = r"""
+const fs = require("fs");
+global.window = global;
+global.document = { getElementById: () => null, createElement: () => ({}), head: { append: () => {} } };
+eval(fs.readFileSync("prototype/gen-params.js", "utf8"));
+const GP = global.window.GenParams;
+const entry = {
+  id: "mcp-recraft:image_edit:nano_banana_3",
+  label: "nano_banana_3",
+  kind: "image",
+  provider: "mcp-recraft",
+  params: { resolution: { values: ["1:1", "4:5", "14:10", "16:9"] } }
+};
+const staleSaved = { aspect: "9:16", resolution: "14:10", count: 2 };
+const norm = GP.normalize(entry, staleSaved, "image", { auto: false });
+const opts = GP.toOptions(entry, staleSaved, "", "image", { auto: false });
+const sum = GP.summary(entry, staleSaved, "image", { auto: false });
+const ctrls = GP.controls(entry, "image", { auto: false });
+console.log(JSON.stringify({ norm, opts, sum, ctrls }));
+"""
+        proc = subprocess.run([node, "-e", script], cwd=str(PROTOTYPE.parent), capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout.strip())
+        self.assertEqual(out["norm"]["aspect"], "")
+        self.assertEqual(out["opts"], {"resolution": "14:10"})
+        self.assertEqual(out["sum"], "14:10 · ×2")
+        res_ctrl = next(c for c in out["ctrls"] if c["id"] == "resolution")
+        self.assertEqual(res_ctrl["type"], "aspect")
+        self.assertEqual(res_ctrl["label"], "Aspect ratio")
+
 
 if __name__ == "__main__":
     unittest.main()

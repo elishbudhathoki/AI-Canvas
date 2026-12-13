@@ -116,6 +116,85 @@ class SystemEndpointsAndFfmpegTests(unittest.TestCase):
         self.assertIn('options["ffmpeg_location"] = ffmpeg', text)
         self.assertNotIn('options["ffmpeg_location"] = str(Path(ffmpeg).parent)', text)
 
+    def test_missing_service_does_not_misclassify_ytdlp_error_url_and_fallbacks_to_page_image(self) -> None:
+        import io
+        import urllib.parse
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from PIL import Image
+
+        ytdlp_err = "ERROR: [Pinterest] 1023724559064259634: No video formats found!; please report this issue on https://github.com/yt-dlp/yt-dlp/issues"
+        self.assertEqual(canvas_server._detect_missing_service(ytdlp_err), "")
+        friendly = canvas_server.friendly_download_error(ytdlp_err)
+        self.assertNotIn("yt-dlp/issues", friendly)
+        self.assertIn("Pinterest didn't expose a downloadable video or image", friendly)
+
+        buf = io.BytesIO()
+        Image.new("RGB", (120, 160), (20, 40, 80)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        class _PinPageHandler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                if self.path == "/pin/1023724559064259634/":
+                    html_body = (
+                        '<html><head><title>Pin Idea</title>'
+                        '<meta property="og:image" content="/thumb/pin.png" />'
+                        '</head><body></body></html>'
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(html_body)
+                elif self.path == "/thumb/pin.png":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.end_headers()
+                    self.wfile.write(png_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *_args):
+                return
+
+        pin_srv = ThreadingHTTPServer(("127.0.0.1", 0), _PinPageHandler)
+        threading.Thread(target=pin_srv.serve_forever, daemon=True).start()
+        try:
+            repo = self.httpd.project_repository  # type: ignore[attr-defined]
+            jobs = self.httpd.video_jobs  # type: ignore[attr-defined]
+            proj = repo.create("Pin Fallback")
+            pin_url = f"http://127.0.0.1:{pin_srv.server_port}/pin/1023724559064259634/"
+
+            class _FailingYdl:
+                def __init__(self, *_args, **_kwargs):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def extract_info(self, *_args, **_kwargs):
+                    raise RuntimeError(ytdlp_err)
+
+            import yt_dlp
+            with mock.patch.object(repo, "validate_public_url", side_effect=urllib.parse.urlparse), \
+                    mock.patch.object(yt_dlp, "YoutubeDL", _FailingYdl):
+                job = jobs.create(proj["id"], pin_url)
+                for _ in range(40):
+                    cur = jobs.get(proj["id"], job["id"])
+                    if cur["state"] in {"ready", "failed"}:
+                        break
+                    import time
+                    time.sleep(0.05)
+                final = jobs.get(proj["id"], job["id"])
+                self.assertEqual(final["state"], "ready", final)
+                self.assertEqual(final["result"]["kind"], "image")
+                self.assertEqual((final["result"]["width"], final["result"]["height"]), (120, 160))
+        finally:
+            pin_srv.shutdown()
+            pin_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

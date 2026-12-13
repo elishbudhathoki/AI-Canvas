@@ -186,11 +186,15 @@ DEPENDENCY_INSTALLER = DependencyInstaller()
 
 def _detect_missing_service(text: str) -> str:
     lowered = str(text or "").lower()
-    if "ffmpeg" in lowered:
-        return "ffmpeg"
-    if "yt_dlp" in lowered or "yt-dlp" in lowered or "no module named 'yt_dlp'" in lowered:
+    if "no module named 'yt_dlp'" in lowered or "yt-dlp is required" in lowered:
         return "yt-dlp"
-    if "requirements-maps.txt" in lowered or "controlnet_aux" in lowered:
+    if ("yt_dlp" in lowered or "yt-dlp" in lowered) and importlib.util.find_spec("yt_dlp") is None:
+        return "yt-dlp"
+    if any(hint in lowered for hint in ("ffmpeg is not installed", "ffmpeg is required", "ffmpeg was not found", "no module named 'imageio_ffmpeg'")):
+        return "ffmpeg"
+    if "ffmpeg" in lowered and find_ffmpeg() is None:
+        return "ffmpeg"
+    if "requirements-maps.txt" in lowered or "controlnet_aux" in lowered or "no module named 'torch'" in lowered:
         return "maps"
     return ""
 
@@ -1771,6 +1775,144 @@ class ProjectRepository:
         return {"name": display_name, "sourceFile": relative, "src": self.ref_url(project_id, relative),
                 "width": width, "height": height, "size": len(data)}
 
+    def import_page_image(self, project_id: str, url: str) -> dict[str, Any]:
+        """Fetch an image directly or extract the primary og:image / Pinterest original from a webpage."""
+        from PIL import Image, UnidentifiedImageError
+
+        folder = self.folder(project_id)
+        (folder / "assets").mkdir(exist_ok=True)
+        self.validate_public_url(url)
+        repo = self
+
+        class PublicRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, request, fp, code, msg, headers, newurl):
+                repo.validate_public_url(newurl)
+                return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+        opener = urllib.request.build_opener(PublicRedirect())
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+        }
+
+        def fetch_bytes(target_url: str, max_bytes: int, timeout: float = 30.0) -> tuple[bytes, str, str]:
+            repo.validate_public_url(target_url)
+            req = urllib.request.Request(target_url, headers=headers)
+            with opener.open(req, timeout=timeout) as resp:
+                final = resp.geturl()
+                repo.validate_public_url(final)
+                ctype = str(resp.headers.get_content_type() or "").lower()
+                if int(resp.headers.get("Content-Length") or 0) > max_bytes:
+                    raise ValueError("Remote resource exceeds size limit.")
+                blob = resp.read(max_bytes + 1)
+            if len(blob) > max_bytes:
+                raise ValueError("Remote resource exceeds size limit.")
+            return blob, ctype, final
+
+        def parse_image(blob: bytes) -> tuple[str, int, int] | None:
+            try:
+                with Image.open(io.BytesIO(blob)) as img:
+                    img.load()
+                    if img.width * img.height > 32_000_000:
+                        return None
+                    ext = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}.get(img.format or "")
+                    if not ext:
+                        return None
+                    return ext, img.size[0], img.size[1]
+            except (OSError, UnidentifiedImageError):
+                return None
+
+        raw, ctype, final_url = fetch_bytes(url, MAX_IMAGE_BYTES)
+        parsed_direct = parse_image(raw) if ctype.startswith("image/") or parse_image(raw) is not None else None
+        if parsed_direct is not None:
+            ext, width, height = parsed_direct
+            raw_name = Path(urllib.parse.unquote(urllib.parse.urlparse(final_url).path)).stem or "Downloaded image"
+            display_name = self.clean_name(raw_name) + ext
+            relative = self.store_bytes(folder, raw, ext, display_name)
+            return {
+                "kind": "image",
+                "name": display_name,
+                "mimeType": mimetypes.guess_type("x" + ext)[0] or "image/png",
+                "sourceFile": relative,
+                "src": self.ref_url(project_id, relative),
+                "width": width,
+                "height": height,
+                "size": len(raw),
+                "title": Path(display_name).stem,
+                "sourceUrl": url,
+                "retrievedAt": utc_now(),
+            }
+
+        page_text = raw[:2 * 1024 * 1024].decode("utf-8", errors="ignore")
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", page_text, re.I | re.S)
+        page_title = re.sub(r"\s+", " ", html.unescape(title_match.group(1))).strip()[:80] if title_match else ""
+
+        candidates: list[str] = []
+        for match in re.findall(r"https://i\.pinimg\.com/originals/[^\s\"'<>\\)]+", page_text, re.I):
+            candidates.append(html.unescape(match))
+        for tag in re.findall(r"<meta\b[^>]+>", page_text, re.I):
+            key_m = re.search(r'\b(?:property|name)\s*=\s*["\'](og:image(?::secure_url|:url)?|twitter:image(?::src)?)["\']', tag, re.I)
+            val_m = re.search(r'\bcontent\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+            if key_m and val_m:
+                candidates.append(html.unescape(val_m.group(1).strip()))
+        for tag in re.findall(r"<link\b[^>]+>", page_text, re.I):
+            rel_m = re.search(r'\brel\s*=\s*["\']image_src["\']', tag, re.I)
+            href_m = re.search(r'\bhref\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+            if rel_m and href_m:
+                candidates.append(html.unescape(href_m.group(1).strip()))
+
+        expanded: list[str] = []
+        seen: set[str] = set()
+        for raw_cand in candidates:
+            resolved = urllib.parse.urljoin(final_url, raw_cand)
+            if re.search(r"^https?://i\.pinimg\.com/(?:236x|474x|564x|736x|1200x)/", resolved, re.I):
+                orig = re.sub(r"^(https?://i\.pinimg\.com/)(?:236x|474x|564x|736x|1200x)/", r"\1originals/", resolved, flags=re.I)
+                if orig not in seen:
+                    seen.add(orig)
+                    expanded.append(orig)
+            if resolved not in seen:
+                seen.add(resolved)
+                expanded.append(resolved)
+
+        def save_result(img_bytes: bytes, ext: str, width: int, height: int, cand_final: str) -> dict[str, Any]:
+            raw_name = page_title or Path(urllib.parse.unquote(urllib.parse.urlparse(cand_final).path)).stem or "Downloaded image"
+            display_name = self.clean_name(raw_name) + ext
+            relative = self.store_bytes(folder, img_bytes, ext, display_name)
+            return {
+                "kind": "image",
+                "name": display_name,
+                "mimeType": mimetypes.guess_type("x" + ext)[0] or "image/png",
+                "sourceFile": relative,
+                "src": self.ref_url(project_id, relative),
+                "width": width,
+                "height": height,
+                "size": len(img_bytes),
+                "title": page_title or Path(display_name).stem,
+                "sourceUrl": url,
+                "retrievedAt": utc_now(),
+            }
+
+        small_fallback: tuple[bytes, str, int, int, str] | None = None
+        for cand_url in expanded[:6]:
+            try:
+                img_bytes, _, cand_final = fetch_bytes(cand_url, MAX_IMAGE_BYTES, timeout=25.0)
+            except Exception:  # noqa: BLE001
+                continue
+            parsed_img = parse_image(img_bytes)
+            if parsed_img is None:
+                continue
+            ext, width, height = parsed_img
+            if width < 64 or height < 64:
+                if small_fallback is None:
+                    small_fallback = (img_bytes, ext, width, height, cand_final)
+                continue
+            return save_result(img_bytes, ext, width, height, cand_final)
+
+        if small_fallback is not None:
+            return save_result(*small_fallback)
+
+        raise ValueError("No downloadable image found on this page.")
+
     def media_file(self, project_id: str, filename: str, bucket: str = "assets") -> Path:
         folder = self.folder(project_id)
         if bucket == "lib":
@@ -3069,11 +3211,14 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def friendly_download_error(raw: str) -> str:
     """Turn downloader output into one plain sentence a person can act on."""
     message = ANSI_ESCAPE.sub("", raw or "").strip()
+    message = re.sub(r"\s*;\s*please report this issue on.*", "", message, flags=re.I)
     lowered = message.lower()
     site = next((name for name in ("Instagram", "TikTok", "YouTube", "Facebook", "X", "Vimeo", "Pinterest")
                  if f"[{name.lower()}]" in lowered or f"{name.lower()}.com" in lowered), "This site")
     if "ffmpeg is not installed" in lowered or "ffmpeg is required" in lowered or "ffmpeg was not found" in lowered:
         return "FFmpeg is needed for video downloads, trimming, and merging. Install it from the setup checklist to continue."
+    if "no video formats found" in lowered:
+        return f"{site} didn't expose a downloadable video or image for this link."
     if "drm" in lowered:
         return "This video is DRM-protected and can't be downloaded."
     if any(hint in lowered for hint in ("login", "logged-in", "cookies", "empty media response", "private", "sign in")):
@@ -3277,8 +3422,23 @@ class VideoJobManager:
             # 360p Shorts rendition. yt-dlp's default public client set can
             # choose among all anonymously available formats; high-quality
             # jobs explicitly select best video plus best audio above.
-            with yt_dlp.YoutubeDL(options) as downloader:
-                info = downloader.extract_info(url, download=True)
+            try:
+                with yt_dlp.YoutubeDL(options) as downloader:
+                    info = downloader.extract_info(url, download=True)
+            except Exception as dl_error:
+                dl_lower = str(dl_error).lower()
+                if any(hint in dl_lower for hint in ("no video formats found", "unsupported url", "no media found", "there is no video")):
+                    try:
+                        image_result = self.projects.import_page_image(project_id, url)
+                    except Exception:
+                        raise dl_error from None
+                    with self.lock:
+                        if self.jobs.get(job_id, {}).get("state") == "cancelled":
+                            return
+                        self.jobs[job_id].update(state="ready", progress=100, result=image_result, updatedAt=utc_now())
+                        self.persist_project(project_id)
+                    return
+                raise
             with self.lock:
                 if self.jobs[job_id]["state"] == "cancelled":
                     return
