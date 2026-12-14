@@ -42,6 +42,8 @@ Prefer to do it by hand? `python setup.py` then `python start.py` does the same 
 
 No key yet? Run `python start.py --mock-ai` to try everything in Demo mode.
 
+
+
 ## Detailed features
 
 ### Grab references from anywhere
@@ -137,7 +139,9 @@ No key yet? Run `python start.py --mock-ai` to try everything in Demo mode.
 - **Nodes.** Switch to Nodes to see canvas media as nodes. Add generators, type prompts inside them, drop a wire anywhere on a node, and press Run for the selection (`Ctrl+Enter`).
 - **Local GPU / ComfyUI.** Link your existing ComfyUI folder in Settings, add the starter workflows, and generate on your own GPU. A "Local GPU" chip lets you free VRAM or stop ComfyUI.
 
-The full walkthrough is in the [User guide](docs/USER_GUIDE.md). Press `?` in the app for every shortcut.
+The full walkthrough is in the [User guide](docs/USER_GUIDE.md). 
+- [How to use every feature (step by step)](docs/AI-Canvas-How-To-Use.md)
+Press `?` in the app for every shortcut.
 
 ## Where your data lives
 
