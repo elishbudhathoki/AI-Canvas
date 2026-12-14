@@ -48,6 +48,18 @@ import skills as skill_store
 import library as medialib
 from library import MediaLibrary, is_library_ref
 
+# Trust the operating system's certificate store (Windows store, macOS
+# Keychain, Linux system CAs) so networks that inspect TLS with a company root
+# certificate (for example Cloudflare WARP) do not break downloads. Certificate
+# and hostname verification stay on; only the list of trusted roots changes.
+try:
+    import truststore
+
+    truststore.inject_into_ssl()
+    SYSTEM_TRUST_STORE = True
+except Exception:  # noqa: BLE001 - optional dependency; fall back to Python's defaults
+    SYSTEM_TRUST_STORE = False
+
 mimetypes.add_type("model/gltf-binary", ".glb")
 mimetypes.add_type("image/svg+xml", ".svg")
 MAX_MODEL_BYTES = 120 * 1024 * 1024
@@ -3407,6 +3419,12 @@ class VideoJobManager:
                        "max_filesize": MAX_VIDEO_BYTES, "quiet": True, "no_warnings": True,
                        "format_sort": ["vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
                        "progress_hooks": [update_progress]}
+            if SYSTEM_TRUST_STORE or sys.platform == "win32":
+                # yt-dlp otherwise verifies against its bundled certifi list,
+                # which lacks company TLS-inspection roots (Pinterest behind
+                # Cloudflare WARP failed with CERTIFICATE_VERIFY_FAILED). Use the
+                # system store instead; verification remains enabled.
+                options["compat_opts"] = {"no-certifi"}
             if ffmpeg:
                 options["ffmpeg_location"] = ffmpeg
                 options["merge_output_format"] = "mp4"
