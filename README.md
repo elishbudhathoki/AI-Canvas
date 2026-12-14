@@ -131,7 +131,11 @@ No key yet? Run `python start.py --mock-ai` to try everything in Demo mode.
 - Keys are saved to your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service), never to project files or exports. Environment variables such as `GEMINI_API_KEY` work as a fallback.
 - Pricing, quotas and limits are set by each provider.
 
-## Use it
+## How to use it
+
+- **[How to use every feature (step by step)](docs/AI-Canvas-How-To-Use.md)**
+The full walkthrough is in the [User guide](docs/USER_GUIDE.md). Press `?` in the app for every shortcut.
+
 
 - **Canvas.** Paste (`Ctrl+V`), drag in files, or press `I`. Press `R` and drag on an image to mark a region with a note. Double-click empty canvas for the library, double-click an image for maps and editing, double-click a video to extract frames.
 - **Prompt bar.** Pick Image, Video or 3D, choose a model, set options, and press Enter. Select items first to use them as references (video can take Start / End / Ref roles). The quote beside Generate shows the estimated cost.
@@ -139,9 +143,8 @@ No key yet? Run `python start.py --mock-ai` to try everything in Demo mode.
 - **Nodes.** Switch to Nodes to see canvas media as nodes. Add generators, type prompts inside them, drop a wire anywhere on a node, and press Run for the selection (`Ctrl+Enter`).
 - **Local GPU / ComfyUI.** Link your existing ComfyUI folder in Settings, add the starter workflows, and generate on your own GPU. A "Local GPU" chip lets you free VRAM or stop ComfyUI.
 
-The full walkthrough is in the [User guide](docs/USER_GUIDE.md). 
-- [How to use every feature (step by step)](docs/AI-Canvas-How-To-Use.md)
-Press `?` in the app for every shortcut.
+
+
 
 ## Where your data lives
 
