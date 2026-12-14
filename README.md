@@ -21,8 +21,7 @@ Requires Python **3.11-3.13** (3.12 recommended), Git and a modern browser. Get 
 **Windows (PowerShell)**
 
 ```powershell
-git -c http.sslBackend=schannel clone
-https://github.com/elishbudhathoki/AI-Canvas.git
+git -c http.sslBackend=schannel clone https://github.com/elishbudhathoki/AI-Canvas.git
 cd AI-Canvas
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
