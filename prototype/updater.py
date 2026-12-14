@@ -53,7 +53,13 @@ def _run_git(repo_dir: Path, *args: str, timeout: float = 15.0) -> subprocess.Co
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 0
         kwargs["startupinfo"] = si
-    return subprocess.run(["git", *args], **kwargs)
+    command = ["git"]
+    if sys.platform == "win32":
+        # Use the Windows certificate store so networks that inspect TLS with a
+        # company root certificate (for example Cloudflare WARP) do not break
+        # fetch/pull with "SSL peer certificate ... was not OK". Verification stays on.
+        command += ["-c", "http.sslBackend=schannel"]
+    return subprocess.run([*command, *args], **kwargs)
 
 
 def current_version_info(repo_dir: Path) -> dict[str, Any]:
